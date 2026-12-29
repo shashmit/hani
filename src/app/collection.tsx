@@ -1,11 +1,11 @@
 import { Feather } from '@expo/vector-icons';
-import * as Haptics from 'expo-haptics';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { PillButton } from '@/components/ui/PillButton';
-import { Field, Sheet, sheetStyles } from '@/components/ui/Sheet';
+import { Field, Sheet, useSheetInput, usePlaceholder } from '@/components/ui/Sheet';
+import { haptics } from '@/lib/haptics';
 import {
   COLLECTION_COLORS,
   COLLECTION_ICONS,
@@ -15,15 +15,20 @@ import {
   useBookmarks,
   type CollectionIcon,
 } from '@/store/bookmarks';
+import { undoable } from '@/lib/undo';
+import { useIsDesktop } from '@/lib/useDesktop';
 import { useSettledFocus } from '@/lib/useSettledFocus';
 import { colors, fonts, themed } from '@/theme';
 
 /** New collection (optionally inside another with ?parentId=), or edit one with ?id=. */
 export default function CollectionScreen() {
+  const placeholder = usePlaceholder();
   const { id, parentId: parentParam } = useLocalSearchParams<{ id?: string; parentId?: string }>();
   const { collections, addCollection, updateCollection, setScope } = useBookmarks();
   const editing = id ? collections.find((c) => c.id === id) : undefined;
   const nameRef = useSettledFocus(!editing);
+  const desktop = useIsDesktop();
+  const input = useSheetInput();
 
   const [title, setTitle] = useState(editing?.title ?? '');
   const [color, setColor] = useState(editing?.color ?? COLLECTION_COLORS[collections.length % COLLECTION_COLORS.length]);
@@ -40,9 +45,13 @@ export default function CollectionScreen() {
   const save = () => {
     if (!valid) return;
     const fields = { title: title.trim(), color, icon, parentId };
-    if (editing) updateCollection(editing.id, fields);
-    else setScope({ collectionId: addCollection(fields) });
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    const write = () => {
+      if (editing) updateCollection(editing.id, fields);
+      else setScope({ collectionId: addCollection(fields) });
+    };
+    if (desktop) undoable(editing ? `Edited ${fields.title}` : `Added ${fields.title}`, write);
+    else write();
+    haptics.confirm();
     router.back();
   };
 
@@ -50,18 +59,19 @@ export default function CollectionScreen() {
     <Sheet
       kicker="Bookmarks"
       title={editing ? 'Edit collection' : 'New collection'}
+      onSave={save}
       footer={<PillButton label={editing ? 'Save' : 'Create collection'} icon="check" disabled={!valid} onPress={save} />}
     >
       <View style={styles.nameRow}>
-        <View style={[styles.badge, { backgroundColor: color }]}>
-          <Feather name={icon} size={22} color={colors.cream} />
+        <View style={[styles.badge, desktop && styles.badgeDesk, { backgroundColor: color }]}>
+          <Feather name={icon} size={desktop ? 15 : 22} color={colors.cream} />
         </View>
         <TextInput
           value={title}
           onChangeText={setTitle}
           placeholder="Name, e.g. Read later"
-          placeholderTextColor={colors.faint}
-          style={[sheetStyles.input, { flex: 1 }]}
+          placeholderTextColor={placeholder}
+          style={[input, { flex: 1 }]}
           ref={nameRef}
           returnKeyType="done"
           onSubmitEditing={save}
@@ -74,7 +84,7 @@ export default function CollectionScreen() {
             <Pressable
               key={c}
               onPress={() => setColor(c)}
-              style={[styles.swatch, { backgroundColor: c }, color === c && styles.swatchOn]}
+              style={[styles.swatch, desktop && styles.swatchDesk, { backgroundColor: c }, color === c && (desktop ? styles.swatchOnDesk : styles.swatchOn)]}
               accessibilityLabel={`Colour ${c}`}
               accessibilityState={{ selected: color === c }}
             />
@@ -88,11 +98,11 @@ export default function CollectionScreen() {
             <Pressable
               key={name}
               onPress={() => setIcon(name)}
-              style={[styles.icon, icon === name && { backgroundColor: color }]}
+              style={[styles.icon, desktop && styles.iconDesk, icon === name && { backgroundColor: color }]}
               accessibilityLabel={`Icon ${name}`}
               accessibilityState={{ selected: icon === name }}
             >
-              <Feather name={name} size={18} color={icon === name ? colors.cream : colors.ink} />
+              <Feather name={name} size={desktop ? 15 : 18} color={icon === name ? colors.cream : colors.ink} />
             </Pressable>
           ))}
         </View>
@@ -135,20 +145,21 @@ function ParentRow({
   on: boolean;
   onPress: () => void;
 }) {
+  const desktop = useIsDesktop();
   return (
     <Pressable
       onPress={() => {
-        Haptics.selectionAsync().catch(() => {});
+        haptics.tick();
         onPress();
       }}
-      style={[styles.parentRow, { marginLeft: depth * 18 }, on && styles.parentRowOn]}
+      style={[styles.parentRow, desktop && styles.parentRowDesk, { marginLeft: depth * 18 }, on && styles.parentRowOn]}
       accessibilityRole="radio"
       accessibilityState={{ checked: on }}
     >
-      <View style={[styles.parentIcon, { backgroundColor: on ? colors.cream : color }]}>
+      <View style={[styles.parentIcon, desktop && styles.parentIconDesk, { backgroundColor: on ? colors.cream : color }]}>
         <Feather name={icon} size={13} color={on ? color : colors.cream} />
       </View>
-      <Text style={[styles.parentText, on && { color: colors.cream }]} numberOfLines={1}>
+      <Text style={[styles.parentText, desktop && styles.parentTextDesk, on && { color: colors.cream }]} numberOfLines={1}>
         {label}
       </Text>
       {on && <Feather name="check" size={16} color={colors.cream} />}
@@ -186,5 +197,14 @@ const styles = themed((colors) =>
     alignItems: 'center',
     justifyContent: 'center',
   },
+
+  // Desktop: the same parts at a desktop's size.
+  badgeDesk: { width: 32, height: 32, borderRadius: 8 },
+  swatchDesk: { width: 24, height: 24, borderRadius: 12 },
+  swatchOnDesk: { borderWidth: 2, borderColor: colors.bg, boxShadow: `0 0 0 2px ${colors.ink}` },
+  iconDesk: { width: 32, height: 32, borderRadius: 8 },
+  parentRowDesk: { height: 30, borderRadius: 7, paddingRight: 10, backgroundColor: 'transparent' },
+  parentIconDesk: { width: 20, height: 20, borderRadius: 6 },
+  parentTextDesk: { fontSize: 13.5 },
   }),
 );

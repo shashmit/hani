@@ -1,5 +1,4 @@
 import { Feather } from '@expo/vector-icons';
-import * as Haptics from 'expo-haptics';
 import { useCallback, useEffect, type ReactNode } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { GestureDetector, GestureHandlerRootView, usePanGesture } from 'react-native-gesture-handler';
@@ -7,6 +6,7 @@ import Animated, { interpolate, useAnimatedStyle, useSharedValue, withSpring, wi
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
 
+import { haptics } from '@/lib/haptics';
 import { useIsDesktop } from '@/lib/useDesktop';
 import { colors, fonts, themed } from '@/theme';
 
@@ -15,7 +15,7 @@ export type IconName = React.ComponentProps<typeof Feather>['name'];
 /** Slide the drawer away, then (optionally) do something once it's gone. */
 export type CloseDrawer = (after?: () => void) => void;
 
-const tick = () => Haptics.selectionAsync().catch(() => {});
+const tick = haptics.tick;
 
 /**
  * A sheet that rises from the bottom over everything (docks included, hence the Modal).
@@ -392,6 +392,7 @@ export function FilterButton({
   count,
   picked,
   onOpen,
+  compact = false,
 }: {
   title: string;
   icon: IconName;
@@ -399,38 +400,63 @@ export function FilterButton({
   count: number;
   picked?: { label: string; lead: ReactNode; onClear: () => void };
   onOpen: () => void;
+  /** Desktop toolbars: a one-line pill as wide as its words, to sit beside a search field. */
+  compact?: boolean;
 }) {
   const empty = count === 0 && !picked;
-  return (
-    <Pressable
-      onPress={() => {
-        tick();
-        onOpen();
-      }}
-      disabled={empty}
-      style={({ pressed }) => [
-        styles.fbtn,
-        picked && styles.fbtnOn,
-        empty && { opacity: 0.5 },
-        pressed && styles.fbtnPressed,
-      ]}
-      accessibilityRole="button"
-      accessibilityLabel={`${title}: ${picked ? picked.label : 'all'}. Opens a list to choose from.`}
-    >
-      {picked ? (
-        picked.lead
-      ) : (
-        <View style={styles.fbtnIcon}>
-          <Feather name={icon} size={15} color={colors.forestInk} />
-        </View>
-      )}
-      <View style={{ flex: 1, minWidth: 0 }}>
-        <Text style={[styles.fbtnLabel, picked && styles.fbtnLabelOn]}>{title}</Text>
-        <Text style={[styles.fbtnValue, picked && styles.fbtnValueOn]} numberOfLines={1}>
-          {picked ? picked.label : empty ? 'None here' : `All · ${count}`}
-        </Text>
+  const label = `${title}: ${picked ? picked.label : 'all'}. Opens a list to choose from.`;
+  if (compact) {
+    return (
+      <View style={[styles.fpill, picked && styles.fbtnOn, empty && { opacity: 0.5 }]}>
+        <Pressable
+          onPress={onOpen}
+          disabled={empty}
+          style={({ pressed }) => [styles.fmain, pressed && { opacity: 0.6 }]}
+          accessibilityRole="button"
+          accessibilityLabel={label}
+        >
+          <Feather name={icon} size={14} color={picked ? colors.cream : colors.inkSoft} />
+          <Text style={[styles.fpillText, picked && styles.fbtnValueOn]} numberOfLines={1}>
+            {picked ? picked.label : title}
+          </Text>
+          {!picked && <Feather name="chevron-down" size={14} color={colors.muted} />}
+        </Pressable>
+        {picked && (
+          <Pressable onPress={picked.onClear} hitSlop={10} accessibilityRole="button" accessibilityLabel={`Clear ${title.toLowerCase()}`}>
+            <Feather name="x" size={14} color={colors.cream} />
+          </Pressable>
+        )}
       </View>
-      {picked ? (
+    );
+  }
+  return (
+    <View style={[styles.fbtn, picked && styles.fbtnOn, empty && { opacity: 0.5 }]}>
+      <Pressable
+        onPress={() => {
+          tick();
+          onOpen();
+        }}
+        disabled={empty}
+        style={({ pressed }) => [styles.fmain, styles.fmainWide, pressed && { opacity: 0.6 }]}
+        accessibilityRole="button"
+        accessibilityLabel={label}
+      >
+        {picked ? (
+          picked.lead
+        ) : (
+          <View style={styles.fbtnIcon}>
+            <Feather name={icon} size={15} color={colors.forestInk} />
+          </View>
+        )}
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text style={[styles.fbtnLabel, picked && styles.fbtnLabelOn]}>{title}</Text>
+          <Text style={[styles.fbtnValue, picked && styles.fbtnValueOn]} numberOfLines={1}>
+            {picked ? picked.label : empty ? 'None here' : `All · ${count}`}
+          </Text>
+        </View>
+        {!picked && <Feather name="chevron-down" size={17} color={colors.muted} />}
+      </Pressable>
+      {picked && (
         <Pressable
           onPress={() => {
             tick();
@@ -443,10 +469,8 @@ export function FilterButton({
         >
           <Feather name="x" size={13} color={colors.cream} />
         </Pressable>
-      ) : (
-        <Feather name="chevron-down" size={17} color={colors.muted} />
       )}
-    </Pressable>
+    </View>
   );
 }
 
@@ -480,7 +504,7 @@ const styles = themed((colors) =>
   top: { paddingTop: 10, paddingHorizontal: 20, paddingBottom: 8 },
   grabber: { alignSelf: 'center', width: 40, height: 5, borderRadius: 3, backgroundColor: colors.faint },
   head: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 14 },
-  title: { fontFamily: fonts.display, fontSize: 24, lineHeight: 30, color: colors.ink },
+  title: { fontFamily: fonts.bold, letterSpacing: -0.6, fontSize: 24, lineHeight: 30, color: colors.ink },
   subtitle: { fontFamily: fonts.medium, fontSize: 13, color: colors.muted, marginTop: 1 },
   closeBtn: {
     width: 40,
@@ -562,6 +586,19 @@ const styles = themed((colors) =>
     backgroundColor: colors.surface,
   },
   fbtnOn: { backgroundColor: colors.forest },
+  fmain: { flexShrink: 1, minWidth: 0, height: '100%', flexDirection: 'row', alignItems: 'center', gap: 6 },
+  fmainWide: { flex: 1, gap: 10 },
+  fpill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    height: 36,
+    maxWidth: 220,
+    paddingHorizontal: 14,
+    borderRadius: 10,
+    backgroundColor: colors.surface,
+  },
+  fpillText: { flexShrink: 1, fontFamily: fonts.semibold, fontSize: 13.5, color: colors.ink },
   fbtnPressed: { transform: [{ scale: 0.97 }] },
   fbtnIcon: {
     width: 36,

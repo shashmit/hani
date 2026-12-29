@@ -1,32 +1,30 @@
 import { Feather } from '@expo/vector-icons';
 import { router, usePathname } from 'expo-router';
-import { useEffect, useMemo } from 'react';
+import { useEffect } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { BLOCKS } from '@/blocks';
 import { useDialog } from '@/lib/ask';
+import { overlayOpen } from '@/lib/deskMenu';
 import { useIsDesktop } from '@/lib/useDesktop';
-import { useDesk } from '@/store/desk';
-import { orderBlocks, useLayout } from '@/store/layout';
-import { colors, fonts, themed } from '@/theme';
+import { colors, themed } from '@/theme';
 
-import { ADD_KEY, DRAG_REGION, FRAME_PAD, PAGE_MAX, SHEET_RADIUS } from './frame';
+import { CONTROL_H, desk, deskType, DRAG_REGION, PAGE_MAX, R, TOOLBAR_H } from './frame';
 import { Sidebar } from './Sidebar';
 
 type Hover = { hovered?: boolean };
 
 /**
- * Frame for a full-screen route (settings, the note editor) on desktop. The window keeps
- * its shape: the same sidebar and the same workspace as home, with the page inside the
- * workspace. Its title strip drags the window, says where you are and leads back; picking
- * a block in the sidebar goes home to it. Escape goes back.
+ * Frame for a full-screen route (settings) on desktop. The window keeps its shape: the
+ * same sidebar and the same workspace as home, with the page inside the workspace. Its
+ * title strip drags the window, says where you are and leads back; picking anything in the
+ * sidebar goes home to it. Escape goes back.
  * On phones it renders the page as it is.
  */
 export function DesktopPage({
   title = '',
   note,
   back = 'Back',
-  block: blockKey,
+  block,
   settings,
   ground = colors.bg,
   maxWidth = PAGE_MAX,
@@ -49,21 +47,14 @@ export function DesktopPage({
 }) {
   const desktop = useIsDesktop();
   const pathname = usePathname();
-  const order = useLayout((s) => s.order);
-  const rail = useLayout((s) => s.railOnly);
-  const setRail = useLayout((s) => s.setRailOnly);
-  const current = useDesk((s) => s.block);
-  const setBlock = useDesk((s) => s.setBlock);
-  const blocks = useMemo(() => orderBlocks(BLOCKS, order), [order]);
-  const index = Math.max(0, blocks.findIndex((b) => b.key === (blockKey ?? current)));
 
   const goBack = () => (router.canGoBack() ? router.back() : router.replace('/'));
 
-  // Bubble phase: drawers, dialogs and forms catch Escape first (capture) and stop it.
+  // Bubble phase: drawers, dialogs, menus and forms catch Escape first (capture) and stop it.
   useEffect(() => {
     if (!desktop) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented || useDialog.getState().dialog) return;
+      if (e.key !== 'Escape' || e.defaultPrevented || overlayOpen() || useDialog.getState().dialog) return;
       e.preventDefault();
       if (router.canGoBack()) router.back();
       else router.replace('/');
@@ -76,39 +67,25 @@ export function DesktopPage({
 
   return (
     <View style={styles.root}>
-      <Sidebar
-        blocks={blocks}
-        index={index}
-        onSelect={(i) => {
-          setBlock(blocks[i].key);
-          goBack();
-        }}
-        rail={rail}
-        onToggleRail={() => setRail(!rail)}
-        addKey={ADD_KEY}
-        settings={settings}
-      />
+      <Sidebar settings={settings} block={block} />
 
       <View style={[styles.work, { backgroundColor: ground }]}>
         <View style={styles.strip} {...DRAG_REGION}>
           <Pressable
             onPress={goBack}
-            style={({ hovered }: Hover) => [styles.back, hovered && styles.backHover]}
+            style={({ hovered }: Hover) => [styles.back, hovered && { backgroundColor: desk.hover }]}
             accessibilityRole="button"
             accessibilityLabel={`${back} (Esc)`}
           >
-            <Feather name="chevron-left" size={15} color={colors.inkSoft} />
+            <Feather name="chevron-left" size={16} color={colors.inkSoft} />
             <Text style={styles.backText}>{back}</Text>
           </Pressable>
           {title ? (
             <Text style={styles.crumb} numberOfLines={1} pointerEvents="none">
               {title}
-              {note ? <Text style={styles.crumbSoft}>{`  ·  ${note}`}</Text> : null}
+              {note ? <Text style={styles.crumbSoft}>{`\u2002\u00a0${note}`}</Text> : null}
             </Text>
           ) : null}
-          <Text style={styles.key} pointerEvents="none">
-            Esc
-          </Text>
         </View>
         <View style={styles.area}>
           <View style={[styles.column, { maxWidth }]}>{children}</View>
@@ -119,32 +96,22 @@ export function DesktopPage({
 }
 
 const styles = themed((colors) => StyleSheet.create({
-  root: { flex: 1, flexDirection: 'row', backgroundColor: colors.backdrop },
-  // Same box as the home workspace, so the window doesn't change shape between pages.
-  work: {
-    flex: 1,
-    marginVertical: FRAME_PAD,
-    marginRight: FRAME_PAD,
-    borderRadius: SHEET_RADIUS,
-    borderCurve: 'continuous',
-    overflow: 'hidden',
-  },
-  strip: { height: 44, flexDirection: 'row', alignItems: 'center', gap: 10, paddingLeft: 16, paddingRight: 20 },
-  back: {
-    height: 30,
-    borderRadius: 10,
+  root: { flex: 1, flexDirection: 'row', backgroundColor: colors.ground },
+  work: { flex: 1, minWidth: 0 },
+  strip: {
+    height: TOOLBAR_H,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 3,
-    paddingLeft: 6,
-    paddingRight: 11,
-    backgroundColor: colors.chip,
+    gap: 10,
+    paddingLeft: 12,
+    paddingRight: 20,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.line,
   },
-  backHover: { backgroundColor: colors.line },
-  backText: { fontFamily: fonts.semibold, fontSize: 13, color: colors.inkSoft },
-  crumb: { flex: 1, fontFamily: fonts.semibold, fontSize: 13, color: colors.ink },
-  crumbSoft: { fontFamily: fonts.medium, color: colors.muted },
-  key: { fontFamily: fonts.medium, fontSize: 11.5, color: colors.faint },
-  area: { flex: 1, alignItems: 'center', paddingHorizontal: 28 },
+  back: { height: CONTROL_H, borderRadius: R.control, flexDirection: 'row', alignItems: 'center', gap: 2, paddingLeft: 4, paddingRight: 9 },
+  backText: { ...deskType.rowStrong, fontSize: 13, color: colors.inkSoft },
+  crumb: { ...deskType.title, flex: 1, color: colors.ink },
+  crumbSoft: { ...deskType.meta, letterSpacing: 0, color: colors.inkSoft },
+  area: { flex: 1, alignItems: 'center', paddingHorizontal: 24 },
   column: { flex: 1, width: '100%' },
 }));

@@ -1,68 +1,76 @@
 import { Feather } from '@expo/vector-icons';
+import { memo } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import Animated, { FadeIn, FadeOut, LinearTransition } from 'react-native-reanimated';
 
-import { relativeDay } from '@/lib/format';
+import { removeExpense } from '@/components/money/expenseActions';
+import { holdExpense, openExpense } from '@/components/money/phone';
+import { wood } from '@/components/money/wood';
+import { dayLabel } from '@/lib/format';
+import { rowActions } from '@/lib/rowActions';
+import { useBigText } from '@/lib/useBigText';
 import { contextMenuProps } from '@/lib/useDesktop';
 import { CATEGORIES, type Expense, type Place } from '@/store/expenses';
-import { fonts, themed } from '@/theme';
+import { fonts, themed, type } from '@/theme';
 
 type Props = {
   e: Expense;
   place?: Place;
   money: (n: number) => string;
-  onLongPress?: () => void;
-  /** Show only the time (used when rows are already grouped by day). */
-  timeOnly?: boolean;
 };
 
-export function ExpenseRow({ e, place, money, onLongPress, timeOnly }: Props) {
+/**
+ * Phone: one expense in a list. Tap opens it, hold asks what to do with it. It doesn't move
+ * by itself; a list that wants its rows to come and go softly wraps them.
+ */
+export const ExpenseRow = memo(function ExpenseRow({ e, place, money }: Props) {
   const cat = CATEGORIES[e.category];
-  const when = timeOnly
-    ? new Date(e.createdAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
-    : relativeDay(e.createdAt);
+  // With large text the amount goes on a line of its own, so the title keeps the width.
+  const stack = useBigText();
+  // An expense without a name of its own is called after its place or category: not said twice.
+  const where = [place?.name, cat.label].find((w) => w && w !== e.title);
+  const amount = <Text style={styles.amount}>{money(e.amount)}</Text>;
   return (
-    <Animated.View entering={FadeIn} exiting={FadeOut} layout={LinearTransition}>
-      <Pressable
-        onLongPress={onLongPress}
-        {...(onLongPress ? contextMenuProps(onLongPress) : {})}
-        style={styles.row}
-      >
-        <View style={[styles.icon, { backgroundColor: cat.color + '26' }]}>
-          <Feather name={cat.icon} size={17} color={cat.color} />
-        </View>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.title} numberOfLines={1}>
-            {e.title}
+    <Pressable
+      onPress={() => openExpense(e)}
+      onLongPress={() => holdExpense(e)}
+      {...contextMenuProps(() => holdExpense(e))}
+      style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+      accessibilityRole="button"
+      accessibilityLabel={[...new Set([e.title, place?.name, cat.label]), dayLabel(e.createdAt), money(e.amount)].filter(Boolean).join(', ')}
+      accessibilityHint="Opens it to change"
+      {...rowActions([
+        { label: 'Edit', run: () => openExpense(e) },
+        { label: 'Delete', run: () => removeExpense(e) },
+      ])}
+    >
+      <View style={styles.icon}>
+        <Feather name={cat.icon} size={19} color={cat.color} />
+      </View>
+      <View style={styles.words}>
+        <Text style={styles.title} numberOfLines={stack ? 2 : 1}>
+          {e.title}
+        </Text>
+        {where ? (
+          <Text style={styles.meta} numberOfLines={stack ? 2 : 1}>
+            {where}
           </Text>
-          <Text style={styles.meta} numberOfLines={1}>
-            {place ? (
-              <Text style={styles.place}>{place.name} · </Text>
-            ) : (
-              `${cat.label} · `
-            )}
-            {when}
-          </Text>
-        </View>
-        <Text style={styles.amount}>−{money(e.amount)}</Text>
-      </Pressable>
-    </Animated.View>
+        ) : null}
+        {stack && amount}
+      </View>
+      {!stack && amount}
+    </Pressable>
   );
-}
+});
 
-const styles = themed((colors) =>
-  StyleSheet.create({
-  row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 9 },
-  icon: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  title: { fontFamily: fonts.semibold, fontSize: 15, color: colors.ink },
-  meta: { fontFamily: fonts.medium, fontSize: 13, color: colors.muted, marginTop: 2 },
-  place: { fontFamily: fonts.semibold, color: colors.inkSoft },
-  amount: { fontFamily: fonts.displaySoft, fontSize: 16, color: colors.ink },
-  }),
-);
+const styles = themed((colors) => {
+  const w = wood();
+  return StyleSheet.create({
+    row: { flexDirection: 'row', alignItems: 'center', gap: 14, minHeight: 60, paddingVertical: 8 },
+    pressed: { opacity: 0.55 },
+    icon: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.cream },
+    words: { flex: 1, minWidth: 0 },
+    title: { ...type.item, color: w.ink },
+    meta: { fontFamily: fonts.medium, fontSize: 13.5, lineHeight: 18, color: w.soft, marginTop: 1 },
+    amount: { ...type.numeric, fontFamily: fonts.bold, fontSize: 17, lineHeight: 22, letterSpacing: 0, color: w.ink },
+  });
+});

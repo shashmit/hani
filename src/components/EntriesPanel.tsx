@@ -1,16 +1,22 @@
 import { Feather } from '@expo/vector-icons';
-import * as Haptics from 'expo-haptics';
-import { router } from 'expo-router';
-import { useMemo, useRef, useState } from 'react';
-import { Pressable, SectionList, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
+import { Platform, Pressable, SectionList, StyleSheet, Text, TextInput, View } from 'react-native';
 import Animated, { FadeIn } from 'react-native-reanimated';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { removeExpense } from '@/components/money/expenseActions';
+import { CategorySplit } from '@/components/money/CategorySplit';
+import { DayHead } from '@/components/money/DayHead';
+import { byCategory, groupByDay, type Day } from '@/components/money/days';
+import { figureFor, useMoney } from '@/components/money/phone';
+import { wood } from '@/components/money/wood';
 import { ExpenseRow } from '@/components/ExpenseRow';
 import { Squirrel } from '@/components/mascot/Squirrel';
 import { PanelSwipe, usePanelReveal, useSidePanel } from '@/components/SidePanel';
 import { monthStats } from '@/components/MonthPlan';
-import { ScrubChart, type ScrubPoint } from '@/components/ScrubChart';
+import { haptics } from '@/lib/haptics';
+import { spendingSeries, type SpendingPeriod as Period } from '@/lib/spendingSeries';
+import { ScrubChart } from '@/components/ScrubChart';
 import {
   BottomDrawer,
   DrawerSection,
@@ -19,24 +25,32 @@ import {
   PickerDrawer,
   type PickerOption,
 } from '@/components/ui/BottomDrawer';
-import { CountUpText } from '@/components/ui/CountUpText';
-import { Card } from '@/components/ui/Card';
-import { ask } from '@/lib/ask';
-import { dayLabel, formatMoney, isSameMonth, monthName } from '@/lib/format';
-import { useIsDesktop } from '@/lib/useDesktop';
+import { FitNumber } from '@/components/ui/FitNumber';
+import { Canopy, toneOf } from '@/components/ui/Canopy';
+import { EmptyState } from '@/components/ui/EmptyState';
+import { SwipeRow } from '@/components/ui/SwipeRow';
+import { usePhoneToday } from '@/lib/dayFollow';
+import { isSameMonth, keyToDate, monthName } from '@/lib/format';
+import { openPage } from '@/lib/openPage';
+import { useBigText } from '@/lib/useBigText';
+import { askEntries, useHome } from '@/store/home';
 import { CATEGORIES, placeFill, useExpenses, type CategoryId, type Expense } from '@/store/expenses';
-import { colors, fonts, themed } from '@/theme';
+import { colors, fonts, themed, touch, type } from '@/theme';
 
-type Period = 'week' | 'month' | 'all';
+/** About how long the panel takes to come or go. */
+const PANEL_MS = 560;
+
+/** The row turns back first and only then goes: told to close once it has gone, it is an error in a browser. */
+const afterSwipe = (run: () => void) => void setTimeout(run, 50);
 
 /** Last seven days, today included. */
-function inLastWeek(ts: number, now = new Date()) {
+function inLastWeek(ts: number, now: Date) {
   const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6).getTime();
   return ts >= start;
 }
 
-function inPeriod(ts: number, period: Period, ym: { y: number; m: number }) {
-  if (period === 'week') return inLastWeek(ts);
+function inPeriod(ts: number, period: Period, ym: { y: number; m: number }, now: Date) {
+  if (period === 'week') return inLastWeek(ts, now);
   if (period === 'month') {
     const d = new Date(ts);
     return d.getFullYear() === ym.y && d.getMonth() === ym.m;
@@ -52,9 +66,13 @@ function inPeriod(ts: number, period: Period, ym: { y: number; m: number }) {
  * once they're gone the bar shows the total and what's filtered.
  */
 export function EntriesPanel() {
-  const { close, docked } = useSidePanel();
-  const desktop = useIsDesktop();
-  const { expenses, places, currency, monthlyBudget, removeExpense } = useExpenses();
+  const { close, isOpen } = useSidePanel();
+  const insets = useSafeAreaInsets();
+  const tone = toneOf('money');
+  const bigText = useBigText();
+  const { expenses, places, currency, monthlyBudget } = useExpenses();
+  const today = usePhoneToday();
+  const now = useMemo(() => keyToDate(today), [today]);
   const [query, setQuery] = useState('');
   const [period, setPeriod] = useState<Period>('month');
   /** The month the "Month" view shows; starts on this one. */
@@ -62,8 +80,15 @@ export function EntriesPanel() {
     const d = new Date();
     return { y: d.getFullYear(), m: d.getMonth() };
   });
+  // The app stays open for weeks: on this month, a new one is gone along with.
+  const [month, setMonth] = useState(today.slice(0, 7));
+  if (month !== today.slice(0, 7)) {
+    const was = keyToDate(`${month}-01`);
+    setMonth(today.slice(0, 7));
+    if (ym.y === was.getFullYear() && ym.m === was.getMonth()) setYm({ y: now.getFullYear(), m: now.getMonth() });
+  }
   const [picking, setPicking] = useState(false);
-  const thisMonth = isSameMonth(new Date(ym.y, ym.m, 1).getTime());
+  const thisMonth = isSameMonth(new Date(ym.y, ym.m, 1).getTime(), now);
   const monthTitle = new Date(ym.y, ym.m, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
 
   // Spending per month ("2026-10" → total, count), for the month calendar.
@@ -82,23 +107,64 @@ export function EntriesPanel() {
   const [placeId, setPlaceId] = useState<string | null>(null);
   const [category, setCategory] = useState<CategoryId | null>(null);
   const [scrolled, setScrolled] = useState(false);
-  const list = useRef<SectionList<Expense, Section>>(null);
+  const list = useRef<SectionList<Expense, Day>>(null);
 
-  const money = (n: number) => formatMoney(n, currency);
+  // Opened with a request (the week bars, the magnifier): shows that, and forgets it once left.
+  const request = useHome((s) => s.entries);
+  /** Came to search: the field is all there is on top of the list. */
+  const [finding, setFinding] = useState(false);
+  const field = useRef<ComponentRef<typeof TextInput>>(null);
+  const [asked, setAsked] = useState<number | null>(null);
+  if (request && isOpen && request.n !== asked) {
+    setAsked(request.n);
+    setPeriod(request.period);
+    setFinding(!!request.search);
+    setQuery('');
+    setPlaceId(null);
+    setCategory(request.category ?? null);
+  }
+  useEffect(() => {
+    if (!isOpen || !request) return;
+    // Once the panel has slid in: a keyboard coming up on the way makes it stutter.
+    const timer = request.search ? setTimeout(() => field.current?.focus(), PANEL_MS) : undefined;
+    list.current?.getScrollResponder()?.scrollTo({ y: 0, animated: false });
+    return () => clearTimeout(timer);
+  }, [request, isOpen]);
+  useEffect(() => {
+    if (isOpen || asked === null) return;
+    // After it has slid away, so nothing changes in view.
+    const timer = setTimeout(() => {
+      const now = new Date();
+      setAsked(null);
+      setFinding(false);
+      setQuery('');
+      setPlaceId(null);
+      setCategory(null);
+      setPeriod('month');
+      setYm({ y: now.getFullYear(), m: now.getMonth() });
+      askEntries();
+    }, PANEL_MS);
+    return () => clearTimeout(timer);
+  }, [isOpen, asked]);
+
+  const money = useMoney();
   const placeById = useMemo(() => new Map(places.map((p) => [p.id, p])), [places]);
 
-  // Everything in the period that matches the search; the place and category filters
-  // narrow this further. Each filter row counts against the *other* filter, so its
-  // numbers say what you'd get by tapping it.
-  const base = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return expenses.filter((e) => {
-      if (!inPeriod(e.createdAt, period, ym)) return false;
-      if (!q) return true;
-      const place = e.placeId ? (placeById.get(e.placeId)?.name ?? '') : '';
-      return [e.title, CATEGORIES[e.category].label, place].some((s) => s.toLowerCase().includes(q));
-    });
-  }, [expenses, period, ym, query, placeById]);
+  // Everything that matches the search, and of that what is in the period; the place and
+  // category filters narrow this further. Each filter counts against the *other* filter, so
+  // its numbers say what you'd get by tapping it.
+  const q = query.trim().toLowerCase();
+  const matching = useMemo(
+    () =>
+      !q
+        ? expenses
+        : expenses.filter((e) => {
+            const place = e.placeId ? (placeById.get(e.placeId)?.name ?? '') : '';
+            return [e.title, CATEGORIES[e.category].label, place].some((s) => s.toLowerCase().includes(q));
+          }),
+    [expenses, q, placeById],
+  );
+  const base = useMemo(() => matching.filter((e) => inPeriod(e.createdAt, period, ym, now)), [matching, period, ym, now]);
 
   const filtered = useMemo(
     () =>
@@ -118,42 +184,45 @@ export function EntriesPanel() {
     return m;
   }, [base, category]);
 
-  const categoryCounts = useMemo(() => {
-    const m = new Map<CategoryId, number>();
-    for (const e of base) {
-      if (placeId && e.placeId !== placeId) continue;
-      m.set(e.category, (m.get(e.category) ?? 0) + 1);
-    }
-    return m;
-  }, [base, placeId]);
+  const parts = useMemo(() => {
+    const all = byCategory(placeId ? base.filter((e) => e.placeId === placeId) : base);
+    // The picked one stays, to be let go of, even with nothing in this stretch.
+    return category && !all.some(([c]) => c === category) ? [...all, [category, 0] as (typeof all)[number]] : all;
+  }, [base, placeId, category]);
 
   const sections = useMemo(() => groupByDay(filtered), [filtered]);
+  /** Found, but on other dates than the ones shown. */
+  const elsewhere = q
+    ? matching.filter((e) => (!placeId || e.placeId === placeId) && (!category || e.category === category)).length - filtered.length
+    : 0;
   const total = filtered.reduce((sum, e) => sum + e.amount, 0);
 
   const place = placeId ? placeById.get(placeId) : undefined;
-  const narrowed = !!placeId || !!category || query.trim().length > 0;
+  const narrowed = !!placeId || !!category || !!q;
   const periodLabel =
-    period === 'week' ? 'this week' : period === 'month' ? `in ${monthName(new Date(ym.y, ym.m, 1).getTime())}` : 'all time';
+    period === 'week' ? 'in the last 7 days' : period === 'month' ? `in ${thisMonth ? monthName(now.getTime()) : monthTitle}` : 'in all';
   const filterSummary = [
-    period === 'week' ? 'This week' : period === 'month' ? (thisMonth ? 'This month' : monthTitle) : 'All time',
+    period === 'week' ? 'Last 7 days' : period === 'month' ? (thisMonth ? 'This month' : monthTitle) : 'All time',
     place?.name,
     category && CATEGORIES[category].label,
   ]
     .filter(Boolean)
     .join(' · ');
 
-  // Which filter's bottom drawer is up.
-  const [drawer, setDrawer] = useState<'places' | 'categories' | null>(null);
-  const openDrawer = (d: 'places' | 'categories') => {
-    Haptics.selectionAsync().catch(() => {});
-    setDrawer(d);
-  };
+  // The drawer of places is up.
+  const [drawer, setDrawer] = useState(false);
 
-  const confirmDelete = (e: Expense) =>
-    ask('Delete expense?', `${e.title} · ${money(e.amount)}`, [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Delete', style: 'destructive', onPress: () => removeExpense(e.id) },
-    ]);
+  const clear = () => {
+    haptics.tick();
+    setQuery('');
+    setPlaceId(null);
+    setCategory(null);
+  };
+  const showAll = () => {
+    haptics.tick();
+    setPeriod('all');
+    list.current?.getScrollResponder()?.scrollTo({ y: 0, animated: false });
+  };
 
   // The pieces arrive one after another as the panel fades in.
   const headerStyle = usePanelReveal(0);
@@ -169,92 +238,17 @@ export function EntriesPanel() {
         Number(b.id === placeId) - Number(a.id === placeId) ||
         (placeTotals.get(b.id) ?? 0) - (placeTotals.get(a.id) ?? 0),
     );
-  const shownCategories = (Object.keys(CATEGORIES) as CategoryId[])
-    .filter((c) => categoryCounts.has(c) || c === category)
-    .sort(
-      (a, b) =>
-        Number(b === category) - Number(a === category) ||
-        (categoryCounts.get(b) ?? 0) - (categoryCounts.get(a) ?? 0),
-    );
-
   const placeOptions: PickerOption[] = shownPlaces.map((p) => ({
     key: p.id,
     label: p.name,
     meta: money(placeTotals.get(p.id) ?? 0),
     lead: <View style={[styles.optionLead, { backgroundColor: placeFill(p) }]} />,
   }));
-  const categoryOptions: PickerOption[] = shownCategories.map((c) => {
-    const look = CATEGORIES[c];
-    const n = categoryCounts.get(c) ?? 0;
-    return {
-      key: c,
-      label: look.label,
-      meta: `${n} ${n === 1 ? 'entry' : 'entries'}`,
-      lead: (
-        <View style={[styles.optionLead, { backgroundColor: `${look.color}22` }]}>
-          <Feather name={look.icon} size={16} color={look.color} />
-        </View>
-      ),
-    };
-  });
   // "All" rows: what you get with that filter off (the other one still applies).
   const placeSum = base.filter((e) => !category || e.category === category).reduce((n, e) => n + e.amount, 0);
-  const categorySum = base.filter((e) => !placeId || e.placeId === placeId).length;
 
   // What the glide chart draws: the days of the month, the last 7 days, or the last 12 months.
-  const series = useMemo(() => {
-    const now = new Date();
-    const dayLabel2 = (d: Date) => d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
-    const points: ScrubPoint[] = [];
-    const slot = new Map<string, number>();
-    let start = 0;
-    let axis: [string, string, string];
-    if (period === 'all') {
-      for (let i = 11; i >= 0; i--) {
-        const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-        slot.set(`${d.getFullYear()}-${d.getMonth()}`, points.length);
-        points.push({ key: `${d.getFullYear()}-${d.getMonth()}`, label: d.toLocaleDateString('en-US', { month: 'long', year: 'numeric' }), value: 0, count: 0 });
-      }
-      start = 11;
-      const f = new Date(now.getFullYear(), now.getMonth() - 11, 1);
-      axis = [f.toLocaleDateString('en-US', { month: 'short', year: '2-digit' }), 'by month', 'now'];
-      for (const e of filtered) {
-        const d = new Date(e.createdAt);
-        const i = slot.get(`${d.getFullYear()}-${d.getMonth()}`);
-        if (i !== undefined) {
-          points[i].value += e.amount;
-          points[i].count++;
-        }
-      }
-    } else {
-      const days: Date[] = [];
-      if (period === 'week') {
-        for (let i = 6; i >= 0; i--) days.push(new Date(now.getFullYear(), now.getMonth(), now.getDate() - i));
-        start = 6;
-        axis = [days[0].toLocaleDateString('en-US', { weekday: 'short' }), 'last 7 days', 'today'];
-      } else {
-        const n = new Date(ym.y, ym.m + 1, 0).getDate();
-        for (let d = 1; d <= n; d++) days.push(new Date(ym.y, ym.m, d));
-        const isNow = ym.y === now.getFullYear() && ym.m === now.getMonth();
-        start = isNow ? now.getDate() - 1 : 0;
-        axis = ['1', String(Math.round(n / 2)), String(n)];
-      }
-      days.forEach((d) => {
-        const k = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
-        slot.set(k, points.length);
-        points.push({ key: k, label: dayLabel2(d), value: 0, count: 0 });
-      });
-      for (const e of filtered) {
-        const d = new Date(e.createdAt);
-        const i = slot.get(`${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`);
-        if (i !== undefined) {
-          points[i].value += e.amount;
-          points[i].count++;
-        }
-      }
-    }
-    return { points, start, axis };
-  }, [filtered, period, ym]);
+  const series = useMemo(() => spendingSeries(filtered, period, ym, now), [filtered, period, ym, now]);
 
   // The month's plan rides in the green card, as long as nothing narrows the list.
   const plan = period === 'month' && !narrowed ? monthStats(expenses, monthlyBudget, ym.y, ym.m) : null;
@@ -270,47 +264,68 @@ export function EntriesPanel() {
           ? `Budget used up, with ${plan.daysLeft} ${plan.daysLeft === 1 ? 'day' : 'days'} to go.`
           : `${money(plan.perDayLeft)} a day keeps you on budget for ${plan.daysLeft === 1 ? 'the last day' : `the ${plan.daysLeft} days left`}.`;
 
-  const listHeader = (
-    <View style={styles.headerStack}>
-      <Animated.View style={cardStyle}>
-        <Card color={colors.forest} padding={20} radius={34}>
-          <View style={styles.summaryTop}>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.summaryLabel} numberOfLines={1}>
-                Spent {periodLabel}
-                {place ? ` at ${place.name}` : ''}
-                {category ? ` on ${CATEGORIES[category].label.toLowerCase()}` : ''}
-              </Text>
-              <View style={styles.totalRow}>
-                <CountUpText value={total} format={money} style={styles.total} numberOfLines={1} adjustsFontSizeToFit />
-                <Text style={styles.totalSub}>
-                  {filtered.length} {filtered.length === 1 ? 'entry' : 'entries'}
-                </Text>
+  // Nothing logged at all: no band of zeros, no filters for nothing. Just the way to begin.
+  const blank = expenses.length === 0;
+  // A stretch with nothing in it has no chart. While something narrows the list the chart
+  // stays, so the search field doesn't move under the finger.
+  const charted = base.length > 0 || narrowed;
+
+  const listHeader = blank ? undefined : (
+    <View style={[styles.headerStack, finding && styles.finding]}>
+      {!finding && (
+        <Animated.View style={[styles.bandOut, cardStyle]}>
+          <Canopy tone="money">
+            <View style={styles.summaryTop}>
+              <View style={{ flex: 1 }}>
+                <View style={styles.summaryHead}>
+                  <Text style={styles.summaryLabel} numberOfLines={2}>
+                    Spent {periodLabel}
+                    {place ? ` at ${place.name}` : ''}
+                    {category ? ` on ${CATEGORIES[category].label.toLowerCase()}` : ''}
+                  </Text>
+                  {filtered.length > 0 && (
+                    <Text style={styles.totalSub}>
+                      {filtered.length} {filtered.length === 1 ? 'entry' : 'entries'}
+                    </Text>
+                  )}
+                </View>
+                <FitNumber value={total} format={figureFor(total, currency)} style={styles.total} maxFontSizeMultiplier={1.3} />
               </View>
+              {!bigText && <Squirrel size={54} hopSignal={`${period}-${placeId}-${category}`} />}
             </View>
-            <Squirrel size={54} hopSignal={`${period}-${placeId}-${category}`} />
-          </View>
-          {plan && <Text style={styles.planLine}>{planLine}</Text>}
-          {/* Glide a finger along it to read any day (or month). */}
-          <View style={{ marginTop: 16 }}>
-            <ScrubChart key={`${period}-${ym.y}-${ym.m}`} points={series.points} start={series.start} axis={series.axis} money={money} />
-          </View>
-        </Card>
-      </Animated.View>
+            {plan && <Text style={styles.planLine}>{planLine}</Text>}
+            {/* Glide a finger along it to read any day (or month). */}
+            {charted && (
+              <View style={styles.chart}>
+                <ScrubChart
+                  key={`${period}-${ym.y}-${ym.m}-${today}`}
+                  points={series.points}
+                  start={series.start}
+                  axis={series.axis}
+                  money={money}
+                />
+              </View>
+            )}
+          </Canopy>
+        </Animated.View>
+      )}
 
       <Animated.View style={[styles.search, searchStyle]}>
-        <Feather name="search" size={16} color={colors.muted} />
+        <Feather name="search" size={16} color={tone.soft} />
         <TextInput
+          ref={field}
           value={query}
           onChangeText={setQuery}
           placeholder="Search title, place or category"
-          placeholderTextColor={colors.muted}
+          placeholderTextColor={tone.soft}
           style={styles.searchInput}
           returnKeyType="search"
+          accessibilityLabel="Search title, place or category"
+          autoCorrect={false}
         />
         {query.length > 0 && (
-          <Pressable onPress={() => setQuery('')} hitSlop={10} accessibilityLabel="Clear search">
-            <Feather name="x" size={16} color={colors.muted} />
+          <Pressable onPress={() => setQuery('')} style={styles.searchClear} accessibilityRole="button" accessibilityLabel="Clear search">
+            <Feather name="x" size={17} color={tone.ink} />
           </Pressable>
         )}
       </Animated.View>
@@ -328,32 +343,35 @@ export function EntriesPanel() {
           dot={place ? placeFill(place) : undefined}
           picked={!!place}
           disabled={shownPlaces.length === 0 && !place}
-          onPress={() => openDrawer('places')}
+          onPress={() => setDrawer(true)}
           onClear={() => setPlaceId(null)}
         />
-        <Pill
-          icon="tag"
-          label={category ? CATEGORIES[category].label : 'Category'}
-          dot={category ? CATEGORIES[category].color : undefined}
-          picked={!!category}
-          disabled={shownCategories.length === 0 && !category}
-          onPress={() => openDrawer('categories')}
-          onClear={() => setCategory(null)}
-        />
       </Animated.View>
-
+      {(parts.length > 1 || !!category) && (
+        <Animated.View style={filtersStyle}>
+          <CategorySplit parts={parts} money={money} selected={category} onPick={(c) => setCategory(c === category ? null : c)} />
+        </Animated.View>
+      )}
     </View>
   );
 
+  const empty = blank ? (
+    <EmptyState ink={colors.cream} title="No expenses yet" action="Add your first expense" onPress={() => openPage('/add-expense')} hazel={!bigText} />
+  ) : elsewhere > 0 ? (
+    <EmptyState ink={colors.cream} title={`Nothing ${periodLabel}`} action={`Show ${elsewhere} from other dates`} icon="calendar" onPress={showAll} />
+  ) : narrowed ? (
+    <EmptyState ink={colors.cream} title="Nothing found" action={!q ? 'Clear filters' : placeId || category ? 'Clear search and filters' : 'Clear search'} icon="x" onPress={clear} />
+  ) : (
+    <EmptyState ink={colors.cream} title={`Nothing spent ${periodLabel}`} action="Show all time" icon="layers" onPress={showAll} />
+  );
+
   return (
-    <SafeAreaView style={styles.root} edges={['top', 'bottom']}>
+    <View style={[styles.root, !isOpen && OUT_OF_REACH]}>
       <PanelSwipe mode="close">
-        <Animated.View style={[styles.header, scrolled && styles.headerScrolled, docked && styles.flush, headerStyle]}>
-          {!docked && (
-            <Pressable onPress={close} style={styles.round} hitSlop={8} accessibilityLabel="Back to Money">
-              <Feather name="chevron-left" size={20} color={colors.ink} />
-            </Pressable>
-          )}
+        <Animated.View style={[styles.header, { backgroundColor: tone.bg, paddingTop: insets.top + 8 }, blank && styles.headerRounded, headerStyle]}>
+          <Pressable onPress={close} style={[styles.round, { backgroundColor: tone.wash }]} accessibilityRole="button" accessibilityLabel="Back to Money">
+            <Feather name="chevron-left" size={20} color={tone.ink} />
+          </Pressable>
           <Pressable
             style={{ flex: 1 }}
             // Tapping the bar brings the filters back.
@@ -370,21 +388,20 @@ export function EntriesPanel() {
               >
                 {money(total)} · {filterSummary}
               </Animated.Text>
-            ) : (
-              <Animated.Text key="kicker" entering={FadeIn.duration(160)} style={styles.kicker}>
-                Money
-              </Animated.Text>
-            )}
+            ) : null}
             <Text style={styles.title}>All entries</Text>
           </Pressable>
-          <Pressable
-            onPress={() => router.push('/add-expense')}
-            style={[styles.round, styles.add]}
-            hitSlop={8}
-            accessibilityLabel="Add expense"
-          >
-            <Feather name="plus" size={20} color={colors.onHoney} />
-          </Pressable>
+          {/* With nothing logged yet, the button in the middle is the way to add. */}
+          {!blank && (
+            <Pressable
+              onPress={() => openPage('/add-expense')}
+              style={[styles.round, styles.add]}
+              accessibilityRole="button"
+              accessibilityLabel="Add expense"
+            >
+              <Feather name="plus" size={20} color={colors.onHoney} />
+            </Pressable>
+          )}
         </Animated.View>
       </PanelSwipe>
 
@@ -397,47 +414,33 @@ export function EntriesPanel() {
           keyboardDismissMode="on-drag"
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
-          contentContainerStyle={[styles.list, docked && styles.flush]}
+          // Room at the end for the undo bar.
+          contentContainerStyle={[styles.list, { paddingBottom: insets.bottom + 92 }]}
           scrollEventThrottle={32}
           onScroll={(e) => setScrolled(e.nativeEvent.contentOffset.y > 170)}
           ListHeaderComponent={listHeader}
           renderSectionHeader={({ section }) => (
-            <View style={styles.sectionHead}>
-              <Text style={styles.sectionTitle}>{section.title}</Text>
-              <Text style={styles.sectionTotal}>{money(section.total)}</Text>
+            <DayHead day={section} money={money} />
+          )}
+          renderItem={({ item }) => (
+            <View>
+              {/* A swipe to the right goes back to Money, wherever it starts. */}
+              <View style={styles.bleed}>
+                <SwipeRow ground={wood().hill} left={{ label: 'Delete', icon: 'trash-2', look: 'danger', onCommit: () => afterSwipe(() => removeExpense(item)) }}>
+                  <View style={styles.item}>
+                    <ExpenseRow e={item} place={item.placeId ? placeById.get(item.placeId) : undefined} money={money} />
+                  </View>
+                </SwipeRow>
+              </View>
             </View>
           )}
-          renderItem={({ item, index, section }) => (
-            <View
-              style={[
-                styles.item,
-                index === 0 && styles.itemFirst,
-                index === section.data.length - 1 && styles.itemLast,
-              ]}
-            >
-              <ExpenseRow
-                e={item}
-                place={item.placeId ? placeById.get(item.placeId) : undefined}
-                money={money}
-                timeOnly
-                onLongPress={() => confirmDelete(item)}
-              />
-            </View>
-          )}
-          ListEmptyComponent={
-            <View style={styles.empty}>
-              <Squirrel size={90} />
-              <Text style={styles.emptyTitle}>No entries here</Text>
-              <Text style={styles.emptyText}>
-                {narrowed ? 'Try another search or filter.' : 'Nothing logged yet. Hazel is guarding the acorns.'}
-              </Text>
-            </View>
-          }
+          ListEmptyComponent={<View style={blank ? styles.emptyBlank : styles.empty}>{empty}</View>}
           ListFooterComponent={
-            filtered.length > 0 ? (
-              <Text style={styles.footer}>
-                {docked ? 'Right-click an entry to delete it.' : desktop ? 'Right-click to delete. Esc for Money.' : 'Hold to delete. Swipe right for Money.'}
-              </Text>
+            filtered.length > 0 && elsewhere > 0 ? (
+              <Pressable onPress={showAll} style={({ pressed }) => [styles.more, pressed && { opacity: 0.55 }]} accessibilityRole="button">
+                <Text style={styles.moreText}>{elsewhere} more from other dates</Text>
+                <Text style={styles.moreShow}>Show</Text>
+              </Pressable>
             ) : undefined
           }
         />
@@ -482,7 +485,7 @@ export function EntriesPanel() {
         </BottomDrawer>
       )}
 
-      {drawer === 'places' && (
+      {drawer && (
         <PickerDrawer
           title="Places"
           subtitle={`Where you spent ${periodLabel}`}
@@ -492,23 +495,10 @@ export function EntriesPanel() {
           options={placeOptions}
           selected={placeId}
           onSelect={setPlaceId}
-          onClosed={() => setDrawer(null)}
+          onClosed={() => setDrawer(false)}
         />
       )}
-      {drawer === 'categories' && (
-        <PickerDrawer
-          title="Categories"
-          subtitle={`What you spent on ${periodLabel}`}
-          allLabel="All categories"
-          allMeta={`${categorySum} ${categorySum === 1 ? 'entry' : 'entries'}`}
-          allIcon="grid"
-          options={categoryOptions}
-          selected={category}
-          onSelect={(k) => setCategory(k as CategoryId | null)}
-          onClosed={() => setDrawer(null)}
-        />
-      )}
-    </SafeAreaView>
+    </View>
   );
 }
 
@@ -532,13 +522,13 @@ function MonthCalendar({
   const now = new Date();
   const [year, setYear] = useState(selected?.y ?? now.getFullYear());
   const go = (by: number) => {
-    Haptics.selectionAsync().catch(() => {});
+    haptics.tick();
     setYear((y) => Math.min(now.getFullYear(), Math.max(2000, y + by)));
   };
   return (
     <View style={styles.cal}>
       <View style={styles.calHead}>
-        <Pressable onPress={() => go(-1)} style={styles.calNav} hitSlop={6} accessibilityRole="button" accessibilityLabel={`Year ${year - 1}`}>
+        <Pressable onPress={() => go(-1)} style={styles.calNav} accessibilityRole="button" accessibilityLabel={`Year ${year - 1}`}>
           <Feather name="chevron-left" size={18} color={colors.ink} />
         </Pressable>
         <Text style={styles.calYear} accessibilityRole="header">
@@ -548,7 +538,6 @@ function MonthCalendar({
           onPress={() => go(1)}
           disabled={year >= now.getFullYear()}
           style={[styles.calNav, year >= now.getFullYear() && { opacity: 0.35 }]}
-          hitSlop={6}
           accessibilityRole="button"
           accessibilityLabel={`Year ${year + 1}`}
         >
@@ -566,7 +555,7 @@ function MonthCalendar({
             <View key={name} style={styles.calCell}>
               <Pressable
                 onPress={() => {
-                  Haptics.selectionAsync().catch(() => {});
+                  haptics.tick();
                   onPick(year, m);
                 }}
                 disabled={future}
@@ -617,60 +606,57 @@ function Pill({
   onClear?: () => void;
 }) {
   const on = picked || strong;
+  const clearable = picked && onClear;
   return (
-    <Pressable
-      onPress={() => {
-        Haptics.selectionAsync().catch(() => {});
-        onPress();
-      }}
-      disabled={disabled}
-      style={({ pressed }) => [styles.pill, on && styles.pillOn, disabled && { opacity: 0.45 }, pressed && { transform: [{ scale: 0.96 }] }]}
-      accessibilityRole="button"
-      accessibilityLabel={`${label}. Opens a list to choose from.`}
-    >
-      {dot ? <View style={[styles.pillDot, { backgroundColor: dot }]} /> : <Feather name={icon} size={14} color={on ? colors.cream : colors.inkSoft} />}
-      <Text style={[styles.pillText, on && styles.pillTextOn]} numberOfLines={1}>
-        {label}
-      </Text>
-      {picked && onClear ? (
+    <View style={[styles.pill, on && styles.pillOn, disabled && { opacity: 0.45 }]}>
+      <Pressable
+        onPress={() => {
+          haptics.tick();
+          onPress();
+        }}
+        disabled={disabled}
+        hitSlop={PILL_SLOP}
+        style={({ pressed }) => [styles.pillMain, clearable && styles.pillPicked, pressed && { opacity: 0.6 }]}
+        accessibilityRole="button"
+        accessibilityLabel={`${label}. Opens a list to choose from.`}
+      >
+        {dot ? <View style={[styles.pillDot, { backgroundColor: dot }]} /> : <Feather name={icon} size={14} color={on ? colors.forest : colors.cream} />}
+        <Text style={[styles.pillText, on && styles.pillTextOn]} numberOfLines={1}>
+          {label}
+        </Text>
+        {!clearable && <Feather name="chevron-down" size={14} color={on ? colors.forest : colors.cream} />}
+      </Pressable>
+      {clearable && (
         <Pressable
           onPress={() => {
-            Haptics.selectionAsync().catch(() => {});
+            haptics.tick();
             onClear();
           }}
-          hitSlop={10}
+          hitSlop={PILL_SLOP}
+          style={styles.pillClear}
           accessibilityRole="button"
           accessibilityLabel={`Clear ${label}`}
         >
-          <Feather name="x" size={14} color={colors.cream} />
+          <Feather name="x" size={14} color={colors.forest} />
         </Pressable>
-      ) : (
-        <Feather name="chevron-down" size={14} color={on ? colors.cream : colors.muted} />
       )}
-    </Pressable>
+    </View>
   );
 }
 
-type Section = { title: string; total: number; data: Expense[] };
+/**
+ * In a browser the rows that can be swiped take clicks even while the panel is away, over
+ * Money's own rows (their gesture turns pointer events back on). Phones leave them alone.
+ */
+const OUT_OF_REACH = Platform.OS === 'web' ? ({ visibility: 'hidden' } as object) : undefined;
 
-function groupByDay(list: Expense[]) {
-  const sections: Section[] = [];
-  for (const e of list) {
-    const title = dayLabel(e.createdAt);
-    const last = sections[sections.length - 1];
-    if (last && last.title === title) {
-      last.data.push(e);
-      last.total += e.amount;
-    } else {
-      sections.push({ title, total: e.amount, data: [e] });
-    }
-  }
-  return sections;
-}
+/** Drawn 40 high, 48 to press; the rows of pills are 8 apart. */
+const PILL_SLOP = { top: 4, bottom: 4 };
 
-const styles = themed((colors) =>
-  StyleSheet.create({
-  root: { flex: 1 },
+const styles = themed((colors) => {
+  const w = wood();
+  return StyleSheet.create({
+  root: { flex: 1, backgroundColor: w.hill },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -679,52 +665,55 @@ const styles = themed((colors) =>
     paddingTop: 8,
     paddingBottom: 12,
   },
-  headerScrolled: { boxShadow: '0px 10px 18px -16px rgba(42,29,20,0.5)' },
-  kicker: { fontFamily: fonts.semibold, fontSize: 13, color: colors.muted },
-  kickerStrong: { fontFamily: fonts.semibold, fontSize: 13, color: colors.forest },
-  title: { fontFamily: fonts.display, fontSize: 28, lineHeight: 32, color: colors.ink },
+  kickerStrong: { fontFamily: fonts.semibold, fontSize: 13, color: colors.honey },
+  title: { fontFamily: fonts.displaySoft, fontSize: 26, lineHeight: 32, color: colors.cream },
+  headerRounded: { borderBottomLeftRadius: 34, borderBottomRightRadius: 34, borderCurve: 'continuous' },
   round: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+    width: touch.min,
+    height: touch.min,
+    borderRadius: touch.min / 2,
     backgroundColor: colors.surface,
     alignItems: 'center',
     justifyContent: 'center',
   },
   add: { backgroundColor: colors.honey },
 
-  headerStack: { gap: 12, paddingTop: 4 },
-  summaryTop: { flexDirection: 'row', alignItems: 'center' },
-  summaryLabel: { fontFamily: fonts.semibold, fontSize: 14, color: colors.cream, opacity: 0.78 },
-  totalRow: { flexDirection: 'row', alignItems: 'baseline', gap: 10, marginTop: 6 },
-  total: { flexShrink: 1, fontFamily: fonts.display, fontSize: 36, lineHeight: 44, color: colors.cream },
-  totalSub: { fontFamily: fonts.medium, fontSize: 14, color: colors.cream, opacity: 0.78 },
+  headerStack: { gap: 12 },
+  finding: { paddingTop: 16 },
+  bandOut: { marginHorizontal: -20 },
+  summaryTop: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  summaryHead: { flexDirection: 'row', alignItems: 'baseline', gap: 10 },
+  summaryLabel: { flex: 1, fontFamily: fonts.semibold, fontSize: 14, color: toneOf('money').soft },
+  total: { fontFamily: fonts.bold, letterSpacing: -1.4, fontSize: 44, lineHeight: 52, color: colors.cream, marginTop: 4 },
+  totalSub: { ...type.chip, color: toneOf('money').soft },
   search: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    backgroundColor: colors.surface,
+    backgroundColor: w.wash,
     borderRadius: 26,
-    paddingHorizontal: 18,
-    height: 52,
+    paddingLeft: 18,
+    minHeight: touch.field,
   },
-  searchInput: { flex: 1, fontFamily: fonts.medium, fontSize: 15, color: colors.ink, height: '100%' },
+  searchClear: { width: touch.min, height: touch.min, alignItems: 'center', justifyContent: 'center' },
+  chart: { marginTop: 16 },
+  searchInput: { flex: 1, fontFamily: fonts.medium, fontSize: 15, color: w.ink, paddingVertical: 8, paddingRight: 12 },
 
   cal: { paddingHorizontal: 4, paddingBottom: 8, gap: 10 },
   calHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   calNav: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+    width: touch.min,
+    height: touch.min,
+    borderRadius: touch.min / 2,
     backgroundColor: colors.surface,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  calYear: { fontFamily: fonts.display, fontSize: 22, color: colors.ink },
+  calYear: { fontFamily: fonts.bold, letterSpacing: -0.6, fontSize: 22, color: colors.ink },
   calGrid: { flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -4 },
   calCell: { width: '25%', padding: 4 },
   calMonth: {
-    height: 62,
+    minHeight: 62,
     borderRadius: 20,
     borderCurve: 'continuous',
     backgroundColor: colors.surface,
@@ -737,50 +726,35 @@ const styles = themed((colors) =>
   calNow: { borderColor: colors.honey },
   calOn: { backgroundColor: colors.forest, borderColor: colors.forest },
   calName: { fontFamily: fonts.semibold, fontSize: 15, color: colors.ink },
-  calTotal: { fontFamily: fonts.medium, fontSize: 11, color: colors.muted },
-  pills: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  calTotal: { fontFamily: fonts.medium, fontSize: 12, color: colors.muted },
+  pills: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   pill: {
     flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    height: 40,
-    paddingHorizontal: 11,
+    alignItems: 'stretch',
+    minHeight: touch.chip,
     borderRadius: 20,
-    backgroundColor: colors.surface,
+    backgroundColor: w.wash,
     maxWidth: '100%',
   },
-  pillOn: { backgroundColor: colors.forest },
+  pillMain: { flexShrink: 1, flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 11 },
+  pillPicked: { paddingRight: 0 },
+  pillClear: { width: 38, alignItems: 'center', justifyContent: 'center' },
+  pillOn: { backgroundColor: colors.cream },
   pillDot: { width: 12, height: 12, borderRadius: 6 },
-  pillText: { flexShrink: 1, fontFamily: fonts.semibold, fontSize: 13.5, color: colors.ink },
-  pillTextOn: { color: colors.cream },
-  planLine: { fontFamily: fonts.medium, fontSize: 13.5, lineHeight: 19, color: colors.cream, opacity: 0.85, marginTop: 8 },
+  pillText: { flexShrink: 1, fontFamily: fonts.semibold, fontSize: 13.5, color: w.ink },
+  pillTextOn: { color: colors.forest },
+  planLine: { fontFamily: fonts.medium, fontSize: 13.5, lineHeight: 19, color: toneOf('money').soft, marginTop: 8 },
   optionLead: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
 
-  list: { paddingHorizontal: 20, paddingTop: 0, paddingBottom: 32 },
-  // Docked beside Money on desktop: the workspace already supplies the margins.
-  flush: { paddingHorizontal: 0 },
-  sectionHead: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'baseline',
-    paddingTop: 18,
-    paddingBottom: 8,
-    paddingHorizontal: 4,
-  },
-  sectionTitle: { fontFamily: fonts.displaySoft, fontSize: 15, color: colors.ink },
-  sectionTotal: { fontFamily: fonts.semibold, fontSize: 13, color: colors.muted },
-  item: { backgroundColor: colors.surface, paddingHorizontal: 16 },
-  itemFirst: { borderTopLeftRadius: 26, borderTopRightRadius: 26, paddingTop: 6 },
-  itemLast: { borderBottomLeftRadius: 26, borderBottomRightRadius: 26, paddingBottom: 6 },
-  empty: { alignItems: 'center', paddingTop: 36, gap: 8 },
-  emptyTitle: { fontFamily: fonts.display, fontSize: 19, color: colors.ink },
-  emptyText: { fontFamily: fonts.medium, fontSize: 13, color: colors.muted, textAlign: 'center' },
-  footer: {
-    fontFamily: fonts.medium,
-    fontSize: 11.5,
-    color: colors.muted,
-    textAlign: 'center',
-    marginTop: 18,
-  },
-  }),
-);
+  list: { paddingHorizontal: 20 },
+  // Rows sit straight on the ground, a hairline between one and the next.
+  // They reach the edges, and so does what a swipe uncovers.
+  bleed: { marginHorizontal: -20 },
+  item: { paddingHorizontal: 20 },
+  empty: { paddingTop: 12 },
+  emptyBlank: { paddingTop: 96 },
+  more: { minHeight: touch.min, marginTop: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
+  moreText: { fontFamily: fonts.medium, fontSize: 14, color: w.soft },
+  moreShow: { fontFamily: fonts.bold, fontSize: 14, color: colors.honey },
+  });
+});

@@ -1,273 +1,265 @@
 import { Feather } from '@expo/vector-icons';
-import * as Haptics from 'expo-haptics';
-import { router } from 'expo-router';
-import { useEffect, useMemo, useState } from 'react';
-import { FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import Animated, { FadeIn, useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
+import { useEffect, useMemo } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, View, type FlatList } from 'react-native';
+import Animated, { FadeIn, LinearTransition, useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 
-import { BookmarkItem } from '@/components/bookmarks/BookmarkItem';
+import { LinkRow, LinkRule, PAGE } from '@/components/bookmarks/LinkRow';
 import { Squirrel } from '@/components/mascot/Squirrel';
+import { BlockHeader } from '@/components/ui/BlockHeader';
 import { IconBadge } from '@/components/ui/BottomDrawer';
+import { Canopy } from '@/components/ui/Canopy';
+import { EmptyState } from '@/components/ui/EmptyState';
+import { SectionHead } from '@/components/ui/SectionHead';
 import { useBlockBottom } from '@/lib/blockSpace';
-import { useIsDesktop } from '@/lib/useDesktop';
-import { isLive, useBookmarks, type BookmarkScope, type Collection } from '@/store/bookmarks';
-import { colors, fonts, themed } from '@/theme';
-import { plural, SYSTEM } from './meta';
+import { haptics } from '@/lib/haptics';
+import { openPage } from '@/lib/openPage';
+import { rowActions } from '@/lib/rowActions';
+import { useBandScroll } from '@/lib/useBandScroll';
+import { useBigText } from '@/lib/useBigText';
+import { useBlockSearch } from '@/lib/useBlockSearch';
+import { isLive, useBookmarks, type Bookmark, type BookmarkScope, type Collection } from '@/store/bookmarks';
+import { colors, fonts, themed, touch, type, wash } from '@/theme';
+import { LINK_ORDER, linkMatches, plural, SYSTEM } from './meta';
 import { useBookmarkActions } from './useBookmarkActions';
 
-const RECENT = 4;
+const RECENT = 5;
+/** From the top of the band to the bottom of its figure. */
+const HEADLINE = 58;
+
+const saveLink = () => openPage('/add-bookmark');
+const newCollection = () => openPage('/collection');
 
 /**
- * The Bookmarks home page: the four built-in places (All items, Unsorted, Favorites,
- * Trash), then your collections as a tree you can fold open (collections hold links and
- * more collections, as deep as you like), then what you saved last. Searching here looks
- * through every link and every collection name.
+ * The phone's Bookmarks home: how much is saved and the built-in places, your collections as
+ * a tree you can fold open, then what you saved last. Searching here looks through every
+ * link and every collection name.
  */
 export function BookmarksHome() {
   const { bookmarks, collections, setScope, openCollections, toggleCollection, toggleFavorite } = useBookmarks();
-  const { counts, pathOf, open, bookmarkMenu, collectionMenu } = useBookmarkActions();
-  const desktop = useIsDesktop();
+  const { counts, pathOf, open, bookmarkMenu, collectionMenu, trash } = useBookmarkActions();
   const bottom = useBlockBottom();
-  const [query, setQuery] = useState('');
+  const big = useBigText();
+  const search = useBlockSearch();
+  const { q } = search;
+  const { page, onScroll, scroll } = useBandScroll<FlatList<Bookmark>>(HEADLINE);
 
-  const live = useMemo(() => bookmarks.filter(isLive), [bookmarks]);
-  const trashed = bookmarks.length - live.length;
+  const live = useMemo(() => bookmarks.filter(isLive).sort(LINK_ORDER.new), [bookmarks]);
   const byId = useMemo(() => new Map(collections.map((c) => [c.id, c])), [collections]);
   const childrenOf = (id?: string) =>
     collections.filter((c) => c.parentId === id).sort((a, b) => a.createdAt - b.createdAt);
 
-  const q = query.trim().toLowerCase();
-  const results = useMemo(
-    () =>
-      q
-        ? live
-            .filter((b) => [b.title, b.excerpt, b.url, b.note, ...b.tags].some((s) => s.toLowerCase().includes(q)))
-            .sort((a, b) => b.createdAt - a.createdAt)
-        : [],
-    [live, q],
-  );
+  const results = useMemo(() => (q ? live.filter((b) => linkMatches(b, q)) : []), [live, q]);
   const matchingCollections = q ? collections.filter((c) => c.title.toLowerCase().includes(q)) : [];
   // eslint-disable-next-line react-hooks/purity
   const weekAgo = Date.now() - 7 * 86_400_000;
   const thisWeek = live.filter((b) => b.createdAt >= weekAgo).length;
-  const recent = useMemo(() => [...live].sort((a, b) => b.createdAt - a.createdAt).slice(0, RECENT), [live]);
 
   const go = (s: BookmarkScope) => {
-    Haptics.selectionAsync().catch(() => {});
+    haptics.tick();
     setScope(s);
   };
 
-  const tiles: { scope: 'all' | 'unsorted' | 'favorites' | 'trash'; count: number }[] = [
-    { scope: 'all', count: live.length },
-    { scope: 'unsorted', count: live.filter((b) => !b.collectionId).length },
-    { scope: 'favorites', count: live.filter((b) => b.favorite).length },
-    { scope: 'trash', count: trashed },
-  ];
+  // A door only where there is something behind it, and not two onto the same links: while
+  // nothing is in a collection, Unsorted is all of them.
+  const unsorted = live.filter((b) => !b.collectionId).length;
+  const places = [
+    { scope: 'all' as const, name: 'All', count: live.length },
+    { scope: 'unsorted' as const, name: SYSTEM.unsorted.name, count: unsorted === live.length ? 0 : unsorted },
+    { scope: 'favorites' as const, name: SYSTEM.favorites.name, count: live.filter((b) => b.favorite).length },
+    { scope: 'trash' as const, name: SYSTEM.trash.name, count: bookmarks.length - live.length },
+  ].filter((d) => d.count > 0);
+  // Nor All on its own, when the few there are show below anyway.
+  const doors = places.length === 1 && live.length > 0 && live.length <= RECENT ? [] : places;
+  const band = !search.open && (live.length > 0 || doors.length > 0);
 
   const header = q ? (
-    <View style={styles.stack}>
+    <View style={[styles.stack, styles.results]}>
       {matchingCollections.length > 0 && (
-        <>
-          <Text style={styles.section}>Collections</Text>
-          {matchingCollections.map((c) => (
-            <Pressable
-              key={c.id}
-              onPress={() => go({ collectionId: c.id })}
-              onLongPress={() => collectionMenu(c)}
-              style={({ pressed }) => [styles.node, pressed && styles.pressed]}
-            >
-              <IconBadge icon={c.icon} color={c.color} solid size={36} />
-              <View style={{ flex: 1, minWidth: 0 }}>
-                <Text style={styles.nodeTitle} numberOfLines={1}>
-                  {c.title}
-                </Text>
-                <Text style={styles.nodeMeta} numberOfLines={1}>
-                  {c.parentId ? pathOf(byId.get(c.parentId)!) : 'My collections'} · {plural(counts.get(c.id) ?? 0, 'link')}
-                </Text>
-              </View>
-              <Feather name="chevron-right" size={18} color={colors.muted} />
-            </Pressable>
+        <View>
+          <SectionHead title="Collections" />
+          {matchingCollections.map((c, i) => (
+            <View key={c.id}>
+              {i > 0 && <View style={styles.divider} />}
+              <Pressable
+                onPress={() => go({ collectionId: c.id })}
+                onLongPress={() => collectionMenu(c)}
+                style={({ pressed }) => [styles.nodeMain, pressed && styles.pressed]}
+                accessibilityRole="button"
+                accessibilityLabel={`${pathOf(c)}, ${plural(counts.get(c.id) ?? 0, 'link')}`}
+                {...rowActions([{ label: 'Options', run: () => collectionMenu(c) }])}
+              >
+                <IconBadge icon={c.icon} color={c.color} solid size={36} />
+                <View style={styles.words}>
+                  <Text style={styles.nodeTitle} numberOfLines={1}>
+                    {c.title}
+                  </Text>
+                  {c.parentId && byId.has(c.parentId) && (
+                    <Text style={styles.nodeMeta} numberOfLines={1}>
+                      In {pathOf(byId.get(c.parentId)!)}
+                    </Text>
+                  )}
+                </View>
+                <Text style={styles.count}>{counts.get(c.id) ?? 0}</Text>
+                <Arrow />
+              </Pressable>
+            </View>
           ))}
-        </>
+        </View>
       )}
-      <Text style={styles.section}>{plural(results.length, 'link')}</Text>
+      {results.length > 0 && <SectionHead title={plural(results.length, 'link')} />}
     </View>
   ) : (
-    <View style={styles.stack}>
-      {/* Everything at a glance: the whole stash, with the three side doors under it. */}
-      <Pressable
-        onPress={() => go('all')}
-        style={({ pressed }) => [styles.hero, pressed && styles.pressed]}
-        accessibilityRole="button"
-        accessibilityLabel={`All items, ${plural(live.length, 'link')}`}
-      >
-        <View style={styles.heroTop}>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.heroLabel}>All items</Text>
-            <View style={styles.heroCountRow}>
-              <Text style={styles.heroCount}>{live.length}</Text>
-              <Text style={styles.heroUnit}>{live.length === 1 ? 'link saved' : 'links saved'}</Text>
+    <View>
+      {band && (
+        <Canopy tone="bookmarks" style={styles.band}>
+          {live.length > 0 && (
+            <View style={styles.glance}>
+              <View style={styles.words}>
+                <View style={styles.figureRow}>
+                  <Text style={styles.figure} maxFontSizeMultiplier={1.3}>
+                    {live.length}
+                  </Text>
+                  <Text style={styles.figureUnit} maxFontSizeMultiplier={1.3}>
+                    {live.length === 1 ? 'link saved' : 'links saved'}
+                  </Text>
+                </View>
+                {thisWeek > 0 && <Text style={styles.week}>{thisWeek} added this week</Text>}
+              </View>
+              {!big && <Squirrel size={60} hopSignal={live.length} acorn={thisWeek > 0} />}
             </View>
-            <Text style={styles.heroSub}>
-              {thisWeek > 0 ? `${thisWeek} added this week` : 'Nothing new this week'}
-            </Text>
-          </View>
-          <View style={styles.heroArrow}>
-            <Feather name="arrow-up-right" size={20} color={colors.onHoney} />
-          </View>
-        </View>
-        <View style={styles.doors}>
-          {tiles
-            .filter((t) => t.scope !== 'all')
-            .map(({ scope, count }) => (
+          )}
+          {doors.length > 0 && <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={styles.doorsScroll}
+            contentContainerStyle={styles.doors}
+          >
+            {doors.map(({ scope, name, count }) => (
               <Pressable
                 key={scope}
                 onPress={() => go(scope)}
-                style={({ pressed }) => [styles.door, pressed && { opacity: 0.7 }]}
+                hitSlop={DOOR_SLOP}
+                style={({ pressed }) => [styles.door, pressed && styles.pressed]}
                 accessibilityRole="button"
                 accessibilityLabel={`${SYSTEM[scope].name}, ${plural(count, 'link')}`}
               >
-                <Feather name={SYSTEM[scope].icon} size={14} color={colors.cream} />
-                <Text style={styles.doorName} numberOfLines={1}>
-                  {SYSTEM[scope].name}
-                </Text>
-                <Text style={styles.doorCount}>{count}</Text>
+                <Text style={styles.doorName}>{name}</Text>
+                {/* All of them is the figure above. */}
+                {scope !== 'all' && <Text style={styles.doorCount}>{count}</Text>}
               </Pressable>
             ))}
-        </View>
-      </Pressable>
+          </ScrollView>}
+        </Canopy>
+      )}
 
-      <View style={styles.sectionRow}>
-        <Text style={styles.heading}>My collections</Text>
-        <Pressable
-          onPress={() => router.push('/collection')}
-          style={styles.newPill}
-          hitSlop={6}
-          accessibilityRole="button"
-          accessibilityLabel="New collection"
-        >
-          <Feather name="plus" size={14} color={colors.ink} />
-          <Text style={styles.newText}>New</Text>
-        </Pressable>
-      </View>
-
-      {collections.length === 0 ? (
-        <Pressable onPress={() => router.push('/collection')} style={styles.emptyTree}>
-          <IconBadge icon="folder-plus" color={colors.forest} size={44} />
-          <View style={{ flex: 1 }}>
-            <Text style={styles.nodeTitle}>Start a collection</Text>
-            <Text style={styles.nodeMeta}>Group links by topic. Collections can hold more collections.</Text>
-          </View>
-        </Pressable>
-      ) : (
-        <View style={styles.tree}>
-          {childrenOf(undefined).map((c, i) => (
-            <CollectionNode
-              key={c.id}
-              first={i === 0}
-              c={c}
-              depth={0}
-              childrenOf={childrenOf}
-              counts={counts}
-              openIds={openCollections}
-              onToggle={toggleCollection}
-              onOpen={(id) => go({ collectionId: id })}
-              onMenu={collectionMenu}
-            />
-          ))}
+      {live.length === 0 && (
+        <View style={styles.first}>
+          <EmptyState
+            hazel
+            title="No links yet"
+            action="Save a link"
+            onPress={saveLink}
+            second={collections.length === 0 ? { label: 'Start a collection', onPress: newCollection } : undefined}
+          />
         </View>
       )}
 
-      {recent.length > 0 && <Text style={[styles.heading, { marginTop: 10, paddingHorizontal: 4 }]}>Recently saved</Text>}
+      {(live.length > 0 || collections.length > 0) && (
+        <View style={styles.section}>
+          <SectionHead
+            title="My collections"
+            // Without any, the row below is the way to the first one.
+            {...(collections.length > 0 && { aside: 'New', icon: 'plus' as const, onPress: newCollection, accessibilityLabel: 'New collection' })}
+          />
+          {collections.length === 0 ? (
+            <Pressable
+              onPress={newCollection}
+              style={({ pressed }) => [styles.nodeMain, pressed && styles.pressed]}
+              accessibilityRole="button"
+            >
+              <IconBadge icon="folder-plus" color={colors.forestInk} size={36} />
+              <Text style={[styles.nodeTitle, styles.words]}>Start a collection</Text>
+              <Arrow />
+            </Pressable>
+          ) : (
+            childrenOf(undefined).map((c, i) => (
+              <CollectionNode
+                key={c.id}
+                first={i === 0}
+                c={c}
+                depth={0}
+                childrenOf={childrenOf}
+                counts={counts}
+                openIds={openCollections}
+                onToggle={toggleCollection}
+                onOpen={(id) => go({ collectionId: id })}
+                onMenu={collectionMenu}
+              />
+            ))
+          )}
+        </View>
+      )}
+
+      {live.length > 0 && <SectionHead title="Recently saved" style={styles.section} />}
     </View>
   );
 
   return (
     <View style={styles.root}>
-      <View style={styles.header}>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.title}>Bookmarks</Text>
-          <Text style={styles.sub}>
-            {plural(live.length, 'link')} · {plural(collections.length, 'collection')}
-          </Text>
-        </View>
-        <Pressable
-          onPress={() => router.push('/collection')}
-          style={[styles.round, styles.roundHoney]}
-          hitSlop={6}
-          accessibilityLabel="New collection"
-        >
-          <Feather name="folder-plus" size={18} color={colors.onHoney} />
-        </Pressable>
-      </View>
+      <BlockHeader
+        tone="bookmarks"
+        title="Bookmarks"
+        rounded={!band}
+        search={live.length > 0 || collections.length > 0 ? { ...search, label: 'Search', placeholder: 'Search links and collections' } : undefined}
+        scroll={scroll}
+        summary={live.length > 0 ? { name: 'Bookmarks', figure: plural(live.length, 'link') } : undefined}
+      />
 
-      <View style={styles.search}>
-        <Feather name="search" size={16} color={colors.muted} />
-        <TextInput
-          value={query}
-          onChangeText={setQuery}
-          placeholder="Search links and collections"
-          placeholderTextColor={colors.muted}
-          style={styles.searchInput}
-          returnKeyType="search"
-          autoCapitalize="none"
-        />
-        {query.length > 0 && (
-          <Pressable onPress={() => setQuery('')} hitSlop={10} accessibilityLabel="Clear search">
-            <Feather name="x" size={16} color={colors.muted} />
-          </Pressable>
-        )}
-      </View>
-
-      <FlatList
-        data={q ? results : recent}
+      <Animated.FlatList
+        ref={page}
+        onScroll={onScroll}
+        scrollEventThrottle={16}
+        data={q ? results : live.slice(0, RECENT)}
         keyExtractor={(b) => b.id}
-        style={styles.list}
-        contentContainerStyle={[styles.listContent, { paddingBottom: bottom }]}
+        style={styles.root}
+        bounces={false}
+        overScrollMode="never"
+        contentContainerStyle={{ paddingBottom: bottom }}
         keyboardDismissMode="on-drag"
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
+        itemLayoutAnimation={LinearTransition}
         ListHeaderComponent={header}
+        ItemSeparatorComponent={LinkRule}
         renderItem={({ item }) => (
-          <BookmarkItem
+          <LinkRow
             b={item}
-            view="list"
             collection={item.collectionId ? byId.get(item.collectionId) : undefined}
             onOpen={() => open(item)}
             onMenu={() => bookmarkMenu(item)}
+            onEdit={() => openPage({ pathname: '/add-bookmark', params: { id: item.id } })}
+            onTrash={() => trash(item)}
             onToggleFavorite={() => {
-              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+              haptics.tap();
               toggleFavorite(item.id);
             }}
           />
         )}
         ListEmptyComponent={
           q && matchingCollections.length === 0 ? (
-            <View style={styles.empty}>
-              <Squirrel size={80} />
-              <Text style={styles.emptyTitle}>Nothing found</Text>
-              <Text style={styles.emptyText}>No link or collection matches “{query.trim()}”.</Text>
-            </View>
-          ) : !q && live.length === 0 ? (
-            <View style={styles.empty}>
-              <Squirrel size={80} />
-              <Text style={styles.emptyTitle}>No links yet</Text>
-              <Text style={styles.emptyText}>
-                {desktop ? 'Copy a link anywhere, then click + Add bookmark.' : 'Copy a link anywhere, then tap + on the dock.'}
-              </Text>
-            </View>
-          ) : undefined
-        }
-        ListFooterComponent={
-          !q && collections.length > 0 ? (
-            <Text style={styles.hint}>
-              {desktop ? 'Right-click a collection to edit or nest it.' : 'Hold a collection to edit it or add one inside.'}
-            </Text>
+            <EmptyState hazel title="Nothing found" action="Clear search" icon="x" onPress={() => search.setQuery('')} />
           ) : undefined
         }
       />
     </View>
   );
+}
+
+const DOOR_SLOP = { top: 2, bottom: 2 };
+
+/** Leads somewhere. As wide as the fold button, so the two line up down the list. */
+function Arrow() {
+  return <Feather name="chevron-right" size={18} color={colors.muted} style={styles.arrow} />;
 }
 
 /** One collection in the tree, with its own collections folded underneath. */
@@ -284,7 +276,7 @@ function CollectionNode({
 }: {
   c: Collection;
   depth: number;
-  /** First row of the card: no divider above it. */
+  /** First row of the list: no divider above it. */
   first?: boolean;
   childrenOf: (id?: string) => Collection[];
   counts: Map<string, number>;
@@ -295,40 +287,38 @@ function CollectionNode({
 }) {
   const kids = childrenOf(c.id);
   const isOpen = kids.length > 0 && openIds.includes(c.id);
+  const count = counts.get(c.id) ?? 0;
 
   return (
     <View>
       {depth === 0 && !first && <View style={styles.divider} />}
-      <Pressable
-        onPress={() => onOpen(c.id)}
-        onLongPress={() => onMenu(c)}
-        style={({ pressed }) => [styles.node, depth > 0 && styles.nodeNested, pressed && styles.pressed]}
-        accessibilityRole="button"
-        accessibilityLabel={`${c.title}, ${plural(counts.get(c.id) ?? 0, 'link')}${kids.length ? `, ${plural(kids.length, 'collection')} inside` : ''}`}
-      >
-        <IconBadge icon={c.icon} color={c.color} solid size={depth ? 32 : 36} />
-        <View style={{ flex: 1, minWidth: 0 }}>
-          <Text style={styles.nodeTitle} numberOfLines={1}>
+      <View style={styles.node}>
+        <Pressable
+          onPress={() => onOpen(c.id)}
+          onLongPress={() => onMenu(c)}
+          style={({ pressed }) => [styles.nodeMain, styles.words, depth > 0 && styles.nodeNested, pressed && styles.pressed]}
+          accessibilityRole="button"
+          accessibilityLabel={`${c.title}, ${plural(count, 'link')}${kids.length ? `, ${plural(kids.length, 'collection')} inside` : ''}`}
+          {...rowActions([{ label: 'Options', run: () => onMenu(c) }])}
+        >
+          <IconBadge icon={c.icon} color={c.color} solid size={depth ? 30 : 36} />
+          <Text style={[styles.nodeTitle, styles.words]} numberOfLines={1}>
             {c.title}
           </Text>
-          {kids.length > 0 && <Text style={styles.nodeMeta}>{plural(kids.length, 'folder')} inside</Text>}
-        </View>
-        <View style={styles.countPill}>
-          <Text style={styles.countText}>{counts.get(c.id) ?? 0}</Text>
-        </View>
-        {kids.length > 0 ? (
+          <Text style={styles.count}>{count}</Text>
+          {kids.length === 0 && <Arrow />}
+        </Pressable>
+        {kids.length > 0 && (
           // Folds the collections inside open or shut; the rest of the row opens it.
           <Caret
             open={isOpen}
             onPress={() => {
-              Haptics.selectionAsync().catch(() => {});
+              haptics.tick();
               onToggle(c.id);
             }}
           />
-        ) : (
-          <Feather name="chevron-right" size={18} color={colors.faint} style={styles.leafArrow} />
         )}
-      </Pressable>
+      </View>
       {isOpen && (
         <Animated.View entering={FadeIn.duration(160)} style={styles.branch}>
           {kids.map((k) => (
@@ -360,13 +350,12 @@ function Caret({ open, onPress }: { open: boolean; onPress: () => void }) {
   return (
     <Pressable
       onPress={onPress}
-      hitSlop={10}
-      style={styles.caret}
+      style={({ pressed }) => [styles.caret, pressed && styles.pressed]}
       accessibilityRole="button"
       accessibilityLabel={open ? 'Fold' : 'Unfold'}
       accessibilityState={{ expanded: open }}
     >
-      <Animated.View style={style}>
+      <Animated.View style={[styles.caretDisc, style]}>
         <Feather name="chevron-down" size={18} color={colors.ink} />
       </Animated.View>
     </Pressable>
@@ -375,144 +364,49 @@ function Caret({ open, onPress }: { open: boolean; onPress: () => void }) {
 
 const styles = themed((colors) =>
   StyleSheet.create({
-  root: { flex: 1, gap: 10 },
-  header: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 2 },
-  title: { fontFamily: fonts.display, fontSize: 30, lineHeight: 36, color: colors.ink },
-  sub: { fontFamily: fonts.medium, fontSize: 13, color: colors.muted },
-  round: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: colors.surface,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  roundHoney: { backgroundColor: colors.honey },
-  search: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    backgroundColor: colors.surface,
-    borderRadius: 25,
-    paddingHorizontal: 18,
-    height: 50,
-  },
-  searchInput: { flex: 1, fontFamily: fonts.medium, fontSize: 15, color: colors.ink, height: '100%' },
+    root: { flex: 1 },
+    stack: { gap: 14 },
+    results: { paddingTop: 16, paddingHorizontal: PAGE },
+    section: { marginTop: 20, paddingHorizontal: PAGE },
+    first: { paddingTop: 16 },
+    pressed: { opacity: 0.6 },
+    words: { flex: 1, minWidth: 0 },
 
-  list: { flex: 1, marginHorizontal: -20 },
-  listContent: { paddingHorizontal: 20, paddingTop: 4, gap: 10 },
-  stack: { gap: 10 },
-  pressed: { opacity: 0.75, transform: [{ scale: 0.985 }] },
+    // On the sage band
+    band: { gap: 14, paddingBottom: 18 },
+    glance: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+    figureRow: { flexDirection: 'row', alignItems: 'baseline', gap: 8 },
+    figure: { ...type.hero, color: colors.ink },
+    figureUnit: { fontFamily: fonts.semibold, fontSize: 17, color: colors.ink },
+    week: { fontFamily: fonts.medium, fontSize: 13, lineHeight: 18, color: colors.inkSoft },
 
-  hero: { backgroundColor: colors.forest, borderRadius: 32, borderCurve: 'continuous', padding: 18, gap: 16 },
-  heroTop: { flexDirection: 'row', alignItems: 'flex-start' },
-  heroLabel: { fontFamily: fonts.semibold, fontSize: 14, color: colors.cream, opacity: 0.78 },
-  heroCountRow: { flexDirection: 'row', alignItems: 'baseline', gap: 8, marginTop: 2 },
-  heroCount: { fontFamily: fonts.display, fontSize: 46, lineHeight: 52, color: colors.cream },
-  heroUnit: { fontFamily: fonts.displaySoft, fontSize: 17, color: colors.cream },
-  heroSub: { fontFamily: fonts.medium, fontSize: 13, color: colors.cream, opacity: 0.7 },
-  heroArrow: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: colors.honey,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  doors: { flexDirection: 'row', gap: 8 },
-  door: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    height: 42,
-    paddingHorizontal: 11,
-    borderRadius: 21,
-    backgroundColor: 'rgba(255,244,223,0.14)',
-  },
-  doorName: { flex: 1, fontFamily: fonts.semibold, fontSize: 12.5, color: colors.cream },
-  doorCount: { fontFamily: fonts.display, fontSize: 14, color: colors.cream },
-  heading: { fontFamily: fonts.display, fontSize: 20, color: colors.ink },
-  divider: { height: 1, backgroundColor: colors.line, opacity: 0.7, marginLeft: 58, marginRight: 10 },
-  countPill: {
-    minWidth: 30,
-    height: 26,
-    paddingHorizontal: 9,
-    borderRadius: 13,
-    backgroundColor: colors.chip,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  countText: { fontFamily: fonts.semibold, fontSize: 12.5, color: colors.inkSoft },
-  tiles: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-  tile: {
-    width: '48.5%',
-    flexGrow: 1,
-    padding: 14,
-    borderRadius: 26,
-    borderCurve: 'continuous',
-    backgroundColor: colors.surface,
-  },
-  tileTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 },
-  tileCount: { fontFamily: fonts.display, fontSize: 24, color: colors.ink },
-  tileName: { fontFamily: fonts.semibold, fontSize: 15.5, color: colors.ink },
-  tileBlurb: { fontFamily: fonts.medium, fontSize: 12.5, color: colors.muted, marginTop: 1 },
+    // All, Unsorted, Favorites, Trash
+    doorsScroll: { flexGrow: 0, marginHorizontal: -PAGE },
+    doors: { gap: 8, paddingHorizontal: PAGE },
+    door: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      minHeight: 44,
+      paddingHorizontal: 16,
+      borderRadius: 22,
+      backgroundColor: colors.surface,
+    },
+    doorName: { fontFamily: fonts.semibold, fontSize: 14, color: colors.ink },
+    doorCount: { ...type.numeric, fontSize: 13, color: colors.muted },
 
-  sectionRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginTop: 12,
-    paddingHorizontal: 4,
-  },
-  section: { fontFamily: fonts.semibold, fontSize: 13, color: colors.muted, paddingHorizontal: 4 },
-  newPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    height: 30,
-    paddingHorizontal: 12,
-    borderRadius: 15,
-    backgroundColor: colors.chip,
-  },
-  newText: { fontFamily: fonts.semibold, fontSize: 13, color: colors.ink },
-
-  tree: { backgroundColor: colors.surface, borderRadius: 30, borderCurve: 'continuous', padding: 6 },
-  node: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    minHeight: 60,
-    paddingLeft: 10,
-    paddingRight: 10,
-    borderRadius: 24,
-    borderCurve: 'continuous',
-  },
-  nodeNested: { minHeight: 52 },
-  branch: { marginLeft: 26, paddingLeft: 6, marginBottom: 4, borderLeftWidth: 2, borderLeftColor: colors.line },
-  caret: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    backgroundColor: colors.chip,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  leafArrow: { width: 34, textAlign: 'center' },
-  nodeTitle: { fontFamily: fonts.semibold, fontSize: 15.5, color: colors.ink },
-  nodeMeta: { fontFamily: fonts.medium, fontSize: 12.5, color: colors.muted, marginTop: 1 },
-  emptyTree: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    padding: 14,
-    borderRadius: 22,
-    backgroundColor: colors.surface,
-  },
-
-  empty: { alignItems: 'center', paddingTop: 28, gap: 6 },
-  emptyTitle: { fontFamily: fonts.display, fontSize: 20, color: colors.ink },
-  emptyText: { fontFamily: fonts.medium, fontSize: 13.5, color: colors.muted, textAlign: 'center' },
-  hint: { fontFamily: fonts.medium, fontSize: 12, color: colors.muted, textAlign: 'center', marginTop: 12 },
+    // Collections sit on the ground, a hairline between one and the next.
+    divider: { height: StyleSheet.hairlineWidth, backgroundColor: colors.line },
+    node: { flexDirection: 'row', alignItems: 'center' },
+    nodeMain: { minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: 12 },
+    nodeNested: { minHeight: 50 },
+    nodeTitle: { ...type.item, fontSize: 15.5, color: colors.ink },
+    nodeMeta: { ...type.meta, color: colors.muted },
+    count: { ...type.numeric, fontSize: 14, color: colors.muted },
+    branch: { marginLeft: 17, paddingLeft: 14, marginBottom: 6, borderLeftWidth: 2, borderLeftColor: colors.line },
+    // 48 to press; the disc in it is 34 and ends on the page margin.
+    caret: { width: touch.min, height: touch.min, marginLeft: 5, marginRight: -7, alignItems: 'center', justifyContent: 'center' },
+    caretDisc: { width: 34, height: 34, borderRadius: 17, backgroundColor: wash(), alignItems: 'center', justifyContent: 'center' },
+    arrow: { width: 34, textAlign: 'center' },
   }),
 );

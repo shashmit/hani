@@ -15,16 +15,29 @@ import { Platform, useColorScheme } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 
+import { DeskHost } from '@/components/desktop/DeskHost';
 import { Intro } from '@/components/mascot/Intro';
 import { DialogHost } from '@/components/ui/DialogHost';
+import { whenLoaded } from '@/lib/backup';
+import { sweepPhotos } from '@/lib/photos';
 import { MotionClock } from '@/lib/motion';
 import { useIsDesktop } from '@/lib/useDesktop';
+import { useNotes } from '@/store/notes';
 import { usePrefs } from '@/store/prefs';
+import { startSync } from '@/sync';
 import { applyTheme, colors, themed } from '@/theme';
 
 // Keep the native splash (Hazel with her acorn) up until fonts are in; the in-app
 // intro then takes over from the very same picture.
 SplashScreen.preventAutoHideAsync().catch(() => {});
+
+// Desktop app: the web view rings whichever field is being typed in with the system
+// accent colour. Fields here show focus through the cursor alone.
+if (Platform.OS === 'web' && typeof document !== 'undefined') {
+  const css = document.createElement('style');
+  css.textContent = 'input, textarea, input:focus, textarea:focus, input:focus-visible, textarea:focus-visible { outline: none !important; box-shadow: none; }';
+  document.head.appendChild(css);
+}
 
 /** Phones: native form sheets that slide up. */
 const phoneSheet = themed((colors) => ({
@@ -49,11 +62,11 @@ export default function RootLayout() {
 
   // Follow the chosen colour theme and the phone's light/dark setting. The palette swaps before anything below
   // renders, and the tree is redrawn (keyed by theme and scheme) so every screen picks it up.
-  // The web build (desktop) stays light for now.
+  // The desktop app does the same from the Mac's appearance setting.
   const system = useColorScheme();
   const themePref = usePrefs((s) => s.theme);
   const wanted = themePref === 'system' ? system : themePref;
-  const scheme = Platform.OS !== 'web' && wanted === 'dark' ? 'dark' : 'light';
+  const scheme = wanted === 'dark' ? 'dark' : 'light';
   const palette = usePrefs((s) => s.palette);
   applyTheme(palette, scheme);
   const look = `${palette}-${scheme}`;
@@ -61,6 +74,16 @@ export default function RootLayout() {
     // Behind the app: what shows during sheet transitions and the keyboard's slide.
     SystemUI.setBackgroundColorAsync(colors.bg).catch(() => {});
   }, [look]);
+
+  // Sync (off unless turned on in Settings) starts once what is saved on the device is read in.
+  useEffect(() => {
+    void startSync();
+    // Photos no note has used for a month. Never on an empty app: it may just not have been filled yet.
+    void whenLoaded().then(() => {
+      const { notes } = useNotes.getState();
+      if (notes.length) sweepPhotos(notes.flatMap((n) => n.photos ?? []));
+    }).catch(() => {});
+  }, []);
 
   const [loaded] = useFonts({
     InterTight_400Regular,
@@ -94,6 +117,8 @@ export default function RootLayout() {
           <Stack.Screen name="add-task" options={sheet} />
           <Stack.Screen name="add-bookmark" options={desktop ? sheet : { ...phoneSheet, sheetAllowedDetents: [0.94] }} />
           <Stack.Screen name="collection" options={sheet} />
+          <Stack.Screen name="folder" options={sheet} />
+          <Stack.Screen name="sync" options={desktop ? sheet : { ...phoneSheet, sheetAllowedDetents: [0.94] }} />
           {/* Invisible stop: makes a blank note, then swaps to its editor. */}
           <Stack.Screen
             name="add-note"
@@ -101,7 +126,7 @@ export default function RootLayout() {
           />
           <Stack.Screen
             name="note/[id]"
-            options={{ animation: 'slide_from_right', contentStyle: { backgroundColor: colors.groundNotes } }}
+            options={{ animation: 'slide_from_right', contentStyle: { backgroundColor: colors.ground } }}
           />
           <Stack.Screen name="settings" options={{ animation: 'slide_from_right' }} />
           <Stack.Screen name="onboarding" options={{ animation: 'fade', gestureEnabled: false }} />
@@ -110,6 +135,7 @@ export default function RootLayout() {
             options={desktop ? sheet : { ...phoneSheet, sheetAllowedDetents: [0.94] }}
           />
         </Stack>
+        <DeskHost />
         <DialogHost />
         {showIntro && <Intro onReady={() => SplashScreen.hide()} onDone={() => setIntro(false)} />}
       </MotionClock>

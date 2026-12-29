@@ -1,26 +1,34 @@
 import { Feather } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
-import * as Haptics from 'expo-haptics';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import Animated, { FadeIn, LinearTransition } from 'react-native-reanimated';
 
 import { Cover } from '@/components/bookmarks/BookmarkItem';
+import { LinkForm } from '@/components/bookmarks/LinkForm';
 import { PillButton } from '@/components/ui/PillButton';
-import { Chip, Field, Sheet, sheetStyles } from '@/components/ui/Sheet';
+import { Chip, Field, Sheet, sheetStyles, usePlaceholder } from '@/components/ui/Sheet';
+import { haptics } from '@/lib/haptics';
 import { domainOf, fetchPreview, guessType, normalizeUrl, type LinkPreview } from '@/lib/linkPreview';
+import { useIsDesktop } from '@/lib/useDesktop';
 import { useSettledFocus } from '@/lib/useSettledFocus';
 import { flattenCollections, useBookmarks } from '@/store/bookmarks';
 import { cleanTag, tagCounts } from '@/store/notes';
 import { colors, fonts, themed } from '@/theme';
 
-/**
- * Save a link (or edit one with ?id=). A link already on the clipboard is filled in;
- * the page's own title, description and image are read in as a preview.
- */
+/** Save a link, or edit one with ?id=. */
 export default function AddBookmark() {
   const { id } = useLocalSearchParams<{ id?: string }>();
+  return useIsDesktop() ? <DeskForm id={id} /> : <LinkForm id={id} />;
+}
+
+/**
+ * The desktop's form. A link already on the clipboard is filled in; the page's own title,
+ * description and image are read in as a preview.
+ */
+function DeskForm({ id }: { id?: string }) {
+  const placeholder = usePlaceholder();
   const { bookmarks, collections, scope, addBookmark, updateBookmark } = useBookmarks();
   const editing = id ? bookmarks.find((b) => b.id === id) : undefined;
 
@@ -97,7 +105,7 @@ export default function AddBookmark() {
     const text = await Clipboard.getStringAsync().catch(() => '');
     const link = normalizeUrl(text ?? '');
     if (link) {
-      Haptics.selectionAsync().catch(() => {});
+      haptics.tick();
       setUrl(link);
     }
   };
@@ -122,7 +130,7 @@ export default function AddBookmark() {
     };
     if (editing) updateBookmark(editing.id, fields);
     else addBookmark(fields);
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    haptics.confirm();
     router.back();
   };
 
@@ -140,7 +148,7 @@ export default function AddBookmark() {
             value={url}
             onChangeText={setUrl}
             placeholder="https://"
-            placeholderTextColor={colors.faint}
+            placeholderTextColor={placeholder}
             style={[sheetStyles.input, { flex: 1 }]}
             autoCapitalize="none"
             autoCorrect={false}
@@ -183,7 +191,7 @@ export default function AddBookmark() {
                     setTitleTouched(true);
                   }}
                   placeholder="Title"
-                  placeholderTextColor={colors.faint}
+                  placeholderTextColor={placeholder}
                   style={styles.previewTitle}
                   multiline
                 />
@@ -251,7 +259,7 @@ export default function AddBookmark() {
           value={note}
           onChangeText={setNote}
           placeholder="Why you saved it (optional)"
-          placeholderTextColor={colors.faint}
+          placeholderTextColor={placeholder}
           style={[sheetStyles.input, styles.note]}
           multiline
           textAlignVertical="top"
@@ -260,7 +268,7 @@ export default function AddBookmark() {
 
       <Pressable
         onPress={() => {
-          Haptics.selectionAsync().catch(() => {});
+          haptics.tick();
           setFavorite(!favorite);
         }}
         style={[styles.fav, favorite && styles.favOn]}

@@ -1,12 +1,14 @@
-import { Feather } from '@expo/vector-icons';
+import { Feather, Ionicons } from '@expo/vector-icons';
 import { useState } from 'react';
 import { Image, Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
-import Animated, { FadeIn, FadeOut, LinearTransition } from 'react-native-reanimated';
 
 import { relativeDay } from '@/lib/format';
 import { contextMenuProps } from '@/lib/useDesktop';
 import type { Bookmark, BookmarkType, BookmarkView, Collection } from '@/store/bookmarks';
-import { colors, fonts, isDark, themed } from '@/theme';
+import { colors, fonts, isDark, themed, touch } from '@/theme';
+
+import { shortDay } from './meta';
+import { StarMark } from './Star';
 
 export const TYPE_ICON: Record<BookmarkType, React.ComponentProps<typeof Feather>['name']> = {
   link: 'link-2',
@@ -87,18 +89,58 @@ export function Cover({
 
 type Props = {
   b: Bookmark;
-  view: BookmarkView;
+  /** The list view has rows of its own: LinkRow on the phone, the desk's list on the desktop. */
+  view: Exclude<BookmarkView, 'list'>;
   collection?: Collection;
   onOpen: () => void;
   onMenu: () => void;
-  /** Cards across in the list (desktop fits more than the phone's two). */
-  columns?: number;
   onToggleFavorite: () => void;
+  /**
+   * Desktop cards and grid: the <DeskRow> around it takes the presses, so here it is only
+   * drawn, ringed while it is the selected one. Leave it out on phones.
+   */
+  selected?: boolean;
 };
 
-export function BookmarkItem({ b, view, collection, onOpen, onMenu, onToggleFavorite, columns = 1 }: Props) {
-  // Equal shares of the row once there are more columns than the phone layout assumes.
-  const share = { flexGrow: 0, flexShrink: 1, flexBasis: `${100 / columns}%` as const };
+/** A favourite is a filled star, so it doesn't take a sharp eye for colour to tell. */
+export function PhoneStar({ on, size }: { on: boolean; size: number }) {
+  return <Ionicons name={on ? 'star' : 'star-outline'} size={size} color={on ? colors.acornCap : colors.muted} />;
+}
+
+/** Phone: the star as a button. */
+export function StarTarget({ b, onPress }: { b: Bookmark; onPress: () => void }) {
+  return (
+    <Pressable
+      onPress={onPress}
+      style={({ pressed }) => [styles.target, pressed && styles.pressed]}
+      accessibilityRole="button"
+      accessibilityLabel={b.favorite ? `Remove ${b.title} from favorites` : `Add ${b.title} to favorites`}
+    >
+      <PhoneStar on={b.favorite} size={20} />
+    </Pressable>
+  );
+}
+
+/** Phone: opens the menu that holding the link does. */
+export function MoreTarget({ b, onPress }: { b: Bookmark; onPress: () => void }) {
+  return (
+    <Pressable
+      onPress={onPress}
+      style={({ pressed }) => [styles.target, pressed && styles.pressed]}
+      accessibilityRole="button"
+      accessibilityLabel={`More for ${b.title}`}
+    >
+      <Feather name="more-horizontal" size={19} color={colors.muted} />
+    </Pressable>
+  );
+}
+
+/** A link as a card with its picture, one across or (`grid`) several. */
+export function BookmarkItem({ selected, ...props }: Props) {
+  return selected === undefined ? <PhoneCard {...props} /> : <DeskCard {...props} selected={selected} />;
+}
+
+function DeskCard({ b, view, collection, selected }: Pick<Props, 'b' | 'view' | 'collection'> & { selected: boolean }) {
   const meta = (
     <View style={styles.meta}>
       {/* Without a preview image the cover already shows the site icon. */}
@@ -118,107 +160,106 @@ export function BookmarkItem({ b, view, collection, onOpen, onMenu, onToggleFavo
     </View>
   );
 
-  const star = (
-    <Pressable
-      onPress={onToggleFavorite}
-      hitSlop={10}
-      accessibilityRole="button"
-      accessibilityLabel={b.favorite ? 'Remove from favorites' : 'Add to favorites'}
-    >
-      <Feather name="star" size={17} color={b.favorite ? colors.honeyDeep : colors.faint} />
-    </Pressable>
-  );
-
-  const tags =
-    b.tags.length > 0 ? (
-      <View style={styles.tags}>
-        {b.tags.slice(0, 4).map((t) => (
-          <Text key={t} style={styles.tag}>
-            #{t}
-          </Text>
-        ))}
-      </View>
-    ) : null;
-
-  const press = {
-    onPress: onOpen,
-    onLongPress: onMenu,
-    ...contextMenuProps(onMenu),
-    accessibilityRole: 'link' as const,
-    accessibilityLabel: `${b.title}, ${b.domain}`,
-    accessibilityHint: 'Opens the link. Hold for more.',
-  };
-
   if (view === 'grid') {
     return (
-      <Animated.View entering={FadeIn.duration(200)} exiting={FadeOut.duration(140)} layout={LinearTransition} style={columns > 2 ? share : styles.gridCell}>
-        <Pressable {...press} style={({ pressed }) => [styles.gridCard, pressed && styles.pressed]}>
-          <Cover b={b} style={styles.gridCover} />
-          <View style={styles.gridBody}>
-            <Text style={styles.gridTitle} numberOfLines={2}>
-              {b.title}
-            </Text>
-            <View style={styles.gridFoot}>
-              {meta}
-              {b.favorite && <Feather name="star" size={13} color={colors.honeyDeep} />}
-            </View>
-          </View>
-        </Pressable>
-      </Animated.View>
-    );
-  }
-
-  if (view === 'cards') {
-    return (
-      <Animated.View entering={FadeIn.duration(200)} exiting={FadeOut.duration(140)} layout={LinearTransition} style={columns > 1 ? share : undefined}>
-        <Pressable {...press} style={({ pressed }) => [styles.card, pressed && styles.pressed]}>
-          <Cover b={b} style={styles.cardCover} iconSize={40} />
-          <View style={styles.cardBody}>
-            <View style={styles.titleRow}>
-              <Text style={styles.cardTitle} numberOfLines={2}>
-                {b.title}
-              </Text>
-              {star}
-            </View>
-            {b.excerpt ? (
-              <Text style={styles.excerpt} numberOfLines={2}>
-                {b.excerpt}
-              </Text>
-            ) : null}
-            {b.note ? (
-              <Text style={styles.note} numberOfLines={2}>
-                {b.note}
-              </Text>
-            ) : null}
-            {tags}
+      <View style={[styles.gridCard, styles.desk, selected && styles.deskOn]}>
+        <Cover b={b} style={styles.gridCover} />
+        <View style={styles.gridBody}>
+          <Text style={styles.gridTitle} numberOfLines={2}>
+            {b.title}
+          </Text>
+          <View style={styles.gridFoot}>
             {meta}
+            {b.favorite && (
+              <View style={styles.deskStar}>
+                <StarMark on size={12} />
+              </View>
+            )}
           </View>
-        </Pressable>
-      </Animated.View>
+        </View>
+      </View>
     );
   }
 
   return (
-    <Animated.View entering={FadeIn.duration(200)} exiting={FadeOut.duration(140)} layout={LinearTransition}>
-      <Pressable {...press} style={({ pressed }) => [styles.row, pressed && styles.pressed]}>
-        <Cover b={b} style={styles.thumb} iconSize={22} />
-        <View style={{ flex: 1, minWidth: 0 }}>
-          <View style={styles.titleRow}>
-            <Text style={styles.rowTitle} numberOfLines={2}>
-              {b.title}
-            </Text>
-            {star}
+    <View style={[styles.card, styles.desk, selected && styles.deskOn]}>
+      <Cover b={b} style={styles.cardCover} iconSize={40} />
+      <View style={styles.cardBody}>
+        <View style={styles.titleRow}>
+          <Text style={styles.cardTitle} numberOfLines={2}>
+            {b.title}
+          </Text>
+          {b.favorite && <StarMark on size={15} />}
+        </View>
+        <Words b={b} />
+        {b.tags.length > 0 && (
+          <View style={styles.tags}>
+            {b.tags.slice(0, 4).map((t) => (
+              <Text key={t} style={styles.tag}>
+                #{t}
+              </Text>
+            ))}
           </View>
-          {b.excerpt ? (
-            <Text style={styles.excerpt} numberOfLines={1}>
-              {b.excerpt}
+        )}
+        {meta}
+      </View>
+    </View>
+  );
+}
+
+function Words({ b }: { b: Bookmark }) {
+  return (
+    <>
+      {b.excerpt ? (
+        <Text style={styles.excerpt} numberOfLines={2}>
+          {b.excerpt}
+        </Text>
+      ) : null}
+      {b.note ? (
+        <Text style={styles.note} numberOfLines={2}>
+          {b.note}
+        </Text>
+      ) : null}
+    </>
+  );
+}
+
+/** Phone: the picture and words open the page; the star and "more" are buttons beside them, not inside. */
+function PhoneCard({ b, view, collection, onOpen, onMenu, onToggleFavorite }: Omit<Props, 'selected'>) {
+  const grid = view === 'grid';
+  const day = shortDay(b.createdAt);
+  return (
+    <View style={grid ? [styles.gridCard, styles.gridCell] : styles.card}>
+      <Pressable
+        onPress={onOpen}
+        onLongPress={onMenu}
+        {...contextMenuProps(onMenu)}
+        style={({ pressed }) => pressed && styles.pressed}
+        accessibilityRole="link"
+        accessibilityLabel={[b.title, b.domain, day, collection?.title, b.favorite && 'favorite'].filter(Boolean).join(', ')}
+      >
+        <Cover b={b} style={grid ? styles.gridCover : styles.cardCover} iconSize={grid ? 28 : 40} />
+        <View style={[styles.phoneBody, grid && styles.phoneBodyGrid]}>
+          <Text style={grid ? styles.gridTitle : styles.cardTitlePhone} numberOfLines={2}>
+            {b.title}
+          </Text>
+          {!grid && <Words b={b} />}
+          {!grid && b.tags.length > 0 && (
+            <Text style={styles.tagLine} numberOfLines={1}>
+              {b.tags.map((t) => `#${t}`).join('  ')}
             </Text>
-          ) : null}
-          {tags}
-          {meta}
+          )}
         </View>
       </Pressable>
-    </Animated.View>
+      <View style={[styles.phoneFoot, grid && styles.phoneFootGrid]}>
+        {grid && b.favorite && <PhoneStar on size={14} />}
+        <Text style={[styles.metaText, styles.phoneMeta]} numberOfLines={1}>
+          {grid ? b.domain : [b.domain, day, collection?.title].filter(Boolean).join(' · ')}
+        </Text>
+        {!grid && <StarTarget b={b} onPress={onToggleFavorite} />}
+        <MoreTarget b={b} onPress={onMenu} />
+      </View>
+    </View>
   );
 }
 
@@ -238,18 +279,7 @@ const styles = themed((colors) =>
     justifyContent: 'center',
   },
 
-  // List
-  row: {
-    flexDirection: 'row',
-    gap: 12,
-    padding: 12,
-    borderRadius: 24,
-    borderCurve: 'continuous',
-    backgroundColor: colors.surface,
-  },
-  thumb: { width: 58, height: 58, borderRadius: 18 },
   titleRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
-  rowTitle: { flex: 1, fontFamily: fonts.semibold, fontSize: 15.5, lineHeight: 20, color: colors.ink },
   excerpt: { fontFamily: fonts.regular, fontSize: 13, lineHeight: 18, color: colors.muted, marginTop: 3 },
   note: {
     fontFamily: fonts.medium,
@@ -286,11 +316,27 @@ const styles = themed((colors) =>
   dot: { width: 7, height: 7, borderRadius: 4 },
   collectionText: { fontFamily: fonts.semibold, fontSize: 12, color: colors.inkSoft },
 
+  target: { width: touch.min, height: touch.min, alignItems: 'center', justifyContent: 'center' },
+
+  // Phone cards: words, then a foot with the buttons.
+  phoneBody: { paddingHorizontal: 14, paddingTop: 12 },
+  phoneBodyGrid: { paddingHorizontal: 12, paddingTop: 10 },
+  cardTitlePhone: { fontFamily: fonts.semibold, fontSize: 16.5, lineHeight: 22, color: colors.ink },
+  tagLine: { fontFamily: fonts.semibold, fontSize: 12.5, lineHeight: 17, color: colors.forestInk, marginTop: 6 },
+  phoneFoot: { flexDirection: 'row', alignItems: 'center', paddingLeft: 14 },
+  phoneFootGrid: { gap: 5, paddingLeft: 12 },
+  phoneMeta: { flex: 1, fontSize: 12.5 },
+
+  // Desktop cards: the same card with the window's smaller corners.
+  desk: { flex: 1, borderRadius: 12, boxShadow: `0 0 0 1px ${colors.line}` },
+  deskStar: { marginTop: 6, marginLeft: 'auto' },
+  deskOn: { boxShadow: `0 0 0 2px ${colors.forestInk}` },
+
   // Cards
   card: { borderRadius: 28, borderCurve: 'continuous', backgroundColor: colors.surface, overflow: 'hidden' },
   cardCover: { height: 150 },
   cardBody: { padding: 14, paddingTop: 12 },
-  cardTitle: { flex: 1, fontFamily: fonts.displaySoft, fontSize: 17, lineHeight: 22, color: colors.ink },
+  cardTitle: { flex: 1, fontFamily: fonts.semibold, fontSize: 16.5, lineHeight: 22, color: colors.ink },
 
   // Grid
   gridCell: { width: '48.5%' },

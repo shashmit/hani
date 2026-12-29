@@ -41,7 +41,24 @@
           }
         }
       ],
-      "expo-sharing"
+      "expo-sharing",
+      "expo-secure-store",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "minSdkVersion": 26
+          }
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "hani reads the bill in a photo you choose.",
+          "cameraPermission": "hani takes a picture of a bill to fill in an expense.",
+          "microphonePermission": "hani listens to fill in an expense or a task."
+        }
+      ]
     ],
     "scheme": "hani",
     "experiments": {

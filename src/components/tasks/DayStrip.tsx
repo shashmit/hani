@@ -1,12 +1,16 @@
-import * as Haptics from 'expo-haptics';
-import { useEffect, useMemo, useRef, type ComponentRef } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Feather } from '@expo/vector-icons';
+import { memo, useCallback, useEffect, useMemo, useRef, type ComponentRef } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 
+import { toneOf } from '@/components/ui/Canopy';
 import { useBlockActive } from '@/lib/blockSpace';
-
-import { addDays, dateKey, keyToDate } from '@/lib/format';
+import { usePhoneToday } from '@/lib/dayFollow';
+import { addDays, keyToDate } from '@/lib/format';
+import { haptics } from '@/lib/haptics';
 import type { Task } from '@/store/tasks';
-import { colors, fonts, themed } from '@/theme';
+import { fonts, themed, type } from '@/theme';
+
+import { grove } from './grove';
 
 const CELL_W = 50;
 const GAP = 4;
@@ -18,23 +22,27 @@ type Props = {
   selected: string;
   onSelect: (key: string) => void;
   tasks: Task[];
+  onOpenCalendar: () => void;
 };
 
-/** Scrollable row of days. Starts with today near the left; dots mark days that have tasks. */
-export function DayStrip({ selected, onSelect, tasks }: Props) {
-  const today = dateKey();
+/** Phone: a row of days on the Tasks band, today near the left. A dot marks a day that has tasks. */
+export function DayStrip({ selected, onSelect, tasks, onOpenCalendar }: Props) {
+  const today = usePhoneToday();
+  const { fontScale } = useWindowDimensions();
+  // Wider with larger text, so that "Wed" still fits.
+  const cell = Math.round(CELL_W * Math.min(1.5, Math.max(1, fontScale * 0.8)));
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
-  const positioned = useRef(false);
-  // Phones lay out every block at once; only the web build hides the ones off screen.
-  const active = useBlockActive();
-  const onScreen = Platform.OS !== 'web' || active;
+  const lastPosition = useRef('');
+  const onScreen = useBlockActive();
 
+  const anchor = selected < addDays(today, -DAYS_BACK) || selected > addDays(today, DAYS_AHEAD)
+    ? selected.slice(0, 7) + '-01' : today;
   const days = useMemo(
-    () => Array.from({ length: DAYS_BACK + DAYS_AHEAD + 1 }, (_, i) => addDays(today, i - DAYS_BACK)),
-    [today],
+    () => Array.from({ length: DAYS_BACK + DAYS_AHEAD + 1 }, (_, i) => addDays(anchor, i - DAYS_BACK)),
+    [anchor],
   );
 
-  // Per day: does it have top-level tasks, and are they all done?
+  // Per day: how many top-level tasks, and how many of them are done.
   const marks = useMemo(() => {
     const map = new Map<string, { total: number; done: number }>();
     for (const t of tasks) {
@@ -47,67 +55,62 @@ export function DayStrip({ selected, onSelect, tasks }: Props) {
     return map;
   }, [tasks]);
 
-  // Open with yesterday as the first visible day, so today sits second from the left.
-  const startX = (DAYS_BACK - 1) * (CELL_W + GAP);
-
-  // On desktop every block stays mounted but only one is shown: place the strip the first
-  // time Tasks actually comes on screen.
+  const startX = Math.max(0, days.indexOf(selected) - 1) * (cell + GAP);
+  const positionKey = anchor + '/' + selected;
   useEffect(() => {
-    if (!onScreen || positioned.current) return;
+    if (!onScreen || lastPosition.current === positionKey) return;
     const id = requestAnimationFrame(() => {
-      positioned.current = true;
       scroll.current?.scrollTo({ x: startX, animated: false });
+      lastPosition.current = positionKey;
     });
     return () => cancelAnimationFrame(id);
-  }, [onScreen, startX]);
+  }, [onScreen, startX, positionKey]);
+
+  // A day that was tapped stays where the finger is.
+  const pick = useCallback(
+    (key: string) => {
+      haptics.tick();
+      lastPosition.current = anchor + '/' + key;
+      onSelect(key);
+    },
+    [anchor, onSelect],
+  );
 
   return (
     <View style={styles.wrap}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Choose date to view tasks"
+        onPress={onOpenCalendar}
+        style={({ pressed }) => [styles.calendar, pressed && styles.pressed]}
+      >
+        <Feather name="calendar" size={18} color={toneOf('tasks').ink} />
+        <Text style={styles.calendarLabel} maxFontSizeMultiplier={1.5}>
+          Date
+        </Text>
+      </Pressable>
       <ScrollView
         ref={scroll}
         horizontal
         showsHorizontalScrollIndicator={false}
-        // Jump to today once the row has been laid out (works on every platform).
         onContentSizeChange={() => {
-          // A hidden strip (desktop, another block showing) can't scroll yet; see below.
-          if (positioned.current || !onScreen) return;
-          positioned.current = true;
-          scroll.current?.scrollTo({ x: startX, animated: false });
+          if (onScreen) scroll.current?.scrollTo({ x: startX, animated: false });
         }}
         contentContainerStyle={styles.content}
       >
         {days.map((key) => {
-          const d = keyToDate(key);
-          const isSelected = key === selected;
-          const isToday = key === today;
           const mark = marks.get(key);
-          const first = d.getDate() === 1;
           return (
-            <Pressable
+            <Day
               key={key}
-              onPress={() => {
-                Haptics.selectionAsync().catch(() => {});
-                onSelect(key);
-              }}
-              style={[styles.cell, isSelected && styles.cellSelected]}
-              accessibilityRole="button"
-              accessibilityLabel={d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}
-              aria-selected={isSelected}
-            >
-              <Text style={[styles.weekday, isToday && styles.todayText, isSelected && styles.onSelected]}>
-                {first ? d.toLocaleDateString('en-US', { month: 'short' }) : d.toLocaleDateString('en-US', { weekday: 'short' })}
-              </Text>
-              <Text style={[styles.number, isToday && styles.todayText, isSelected && styles.onSelected]}>
-                {d.getDate()}
-              </Text>
-              <View
-                style={[
-                  styles.dot,
-                  mark && { backgroundColor: mark.done === mark.total ? colors.moss : colors.acorn },
-                  mark && isSelected && { backgroundColor: colors.honey },
-                ]}
-              />
-            </Pressable>
+              day={key}
+              width={cell}
+              total={mark?.total ?? 0}
+              done={mark?.done ?? 0}
+              selected={key === selected}
+              today={key === today}
+              onPick={pick}
+            />
           );
         })}
       </ScrollView>
@@ -115,24 +118,56 @@ export function DayStrip({ selected, onSelect, tasks }: Props) {
   );
 }
 
-const styles = themed((colors) =>
+const Day = memo(function Day({ day, width, total, done, selected, today, onPick }: {
+  day: string;
+  width: number;
+  total: number;
+  done: number;
+  selected: boolean;
+  today: boolean;
+  onPick: (day: string) => void;
+}) {
+  const d = keyToDate(day);
+  const allDone = done === total;
+  const left = total - done;
+  const holds = total === 0 ? '' : allDone ? ', all done' : `, ${left} ${left === 1 ? 'task' : 'tasks'} left`;
+  return (
+    <Pressable
+      onPress={() => onPick(day)}
+      style={({ pressed }) => [styles.cell, { width }, selected && styles.cellSelected, pressed && !selected && styles.pressed]}
+      accessibilityRole="button"
+      accessibilityLabel={`${today ? 'Today, ' : ''}${d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}${holds}`}
+      aria-selected={selected}
+    >
+      <Text style={[styles.weekday, today && styles.today, selected && styles.onSelected]} numberOfLines={1} maxFontSizeMultiplier={1.5}>
+        {d.toLocaleDateString('en-US', d.getDate() === 1 ? { month: 'short' } : { weekday: 'short' })}
+      </Text>
+      <Text style={[styles.number, today && styles.today, selected && styles.onSelected]} maxFontSizeMultiplier={1.5}>
+        {d.getDate()}
+      </Text>
+      <View style={[styles.dot, total > 0 && (allDone ? styles.dotDone : styles.dotOpen), total > 0 && selected && styles.dotSelected]} />
+    </Pressable>
+  );
+});
+
+const styles = themed(() =>
   StyleSheet.create({
-  // No container: the days sit on the ground and only the chosen one is filled.
-  wrap: { marginHorizontal: -20 },
-  content: { paddingHorizontal: 20, paddingVertical: 2, gap: GAP },
-  cell: {
-    width: CELL_W,
-    height: 66,
-    borderRadius: 25,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 1,
-  },
-  cellSelected: { backgroundColor: colors.forest },
-  weekday: { fontFamily: fonts.medium, fontSize: 12, color: colors.muted },
-  number: { fontFamily: fonts.display, fontSize: 20, color: colors.ink },
-  todayText: { color: '#B5631A' },
-  onSelected: { color: colors.cream },
+  // Sits on the band and runs off its right edge; only the chosen day is filled.
+  wrap: { flexDirection: 'row', alignItems: 'center', marginRight: -20 },
+  calendar: { alignItems: 'center', justifyContent: 'center', minWidth: 48, minHeight: 60, paddingHorizontal: 6, gap: 4, borderRadius: 18, backgroundColor: toneOf('tasks').wash },
+  calendarLabel: { fontSize: 12, fontFamily: fonts.semibold, color: toneOf('tasks').ink },
+  content: { paddingLeft: 8, paddingRight: 20, gap: GAP },
+  cell: { minHeight: 66, paddingVertical: 6, borderRadius: 25, alignItems: 'center', justifyContent: 'center', gap: 1 },
+  cellSelected: { backgroundColor: grove().ink },
+  weekday: { fontFamily: fonts.medium, fontSize: 12, color: toneOf('tasks').soft },
+  number: { ...type.numeric, fontSize: 20, color: toneOf('tasks').ink },
+  today: { fontFamily: fonts.bold, color: toneOf('tasks').ink, textDecorationLine: 'underline' },
+  onSelected: { color: grove().sky, textDecorationLine: 'none' },
   dot: { width: 5, height: 5, borderRadius: 2.5, marginTop: 2, backgroundColor: 'transparent' },
+  // Open tasks: a full dot. All done: a ring.
+  dotOpen: { backgroundColor: toneOf('tasks').ink },
+  dotDone: { borderWidth: 1, borderColor: toneOf('tasks').ink },
+  dotSelected: { backgroundColor: grove().sky, borderWidth: 0 },
+  pressed: { opacity: 0.55 },
   }),
 );

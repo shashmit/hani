@@ -1,0 +1,24 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "hani-sync",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-02",
+  "observability": {
+    "enabled": true,
+    "traces": { "enabled": true }
+  },
+  "vars": {
+    // "true": anyone who knows this address can start a stash here.
+    // Set to "false" once your own devices are linked, and no new stashes can be made.
+    "OPEN_SIGNUP": "true"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "hani-sync",
+      // Replace with the id printed by `npx wrangler d1 create hani-sync`.
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ]
+}

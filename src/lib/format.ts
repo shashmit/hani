@@ -25,6 +25,12 @@ export function formatMoney(amount: number, code: Currency) {
   }
 }
 
+/** The same for a big figure: a whole amount goes without its ".00". Rows of a list keep theirs, so the columns line up. */
+export function formatFigure(amount: number, code: Currency) {
+  const text = formatMoney(amount, code);
+  return Math.round(amount * 100) % 100 === 0 ? text.replace(/[.,]00(?!.*\d)/, '') : text;
+}
+
 export function relativeDay(ts: number, now = Date.now()) {
   const d = new Date(ts);
   const startOf = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();

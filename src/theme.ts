@@ -1,4 +1,4 @@
-import { Appearance, Platform } from 'react-native';
+import { Appearance, type TextStyle } from 'react-native';
 
 /**
  * Woodland palette: warm oat grounds, bark-brown ink, one deep forest surface for the
@@ -13,19 +13,21 @@ import { Appearance, Platform } from 'react-native';
  */
 const woodlandLight = {
   // Grounds (sheet backgrounds) and raised surfaces
-  ground: '#F7F0E2',
-  groundTasks: '#EBF0DE',
-  groundBookmarks: '#E9EEEC',
-  groundNotes: '#F3EEE2',
-  bg: '#F7F0E2',
-  surface: '#FFFCF5',
-  chip: '#EEE4D2',
+  ground: '#F6F2EA',
+  groundTasks: '#F3F3E9',
+  groundBookmarks: '#F1F3EC',
+  groundNotes: '#F6F1E8',
+  bg: '#F6F2EA',
+  surface: '#FFFDF9',
+  chip: '#EBE4D8',
   line: '#E6DBC8',
 
   // Text
   ink: '#2A1D14',
   inkSoft: '#57463A',
+  /** The quietest text that can still be read: placeholders, chevrons, meta lines. */
   muted: '#726154',
+  /** Decoration only: too pale for words, or for an icon that says something. */
   faint: '#B3A595',
   /** Text and icons on an `ink` background (dark pills, letter badges). */
   onInk: '#FFF4DF',
@@ -49,6 +51,8 @@ const woodlandLight = {
   honeySoft: '#FBE7BC',
   /** Text and icons on honey: stays dark in both themes. */
   onHoney: '#2A1D14',
+  /** Honey as text on a `honeySoft` fill (a "Medium" chip): deep by day, bright at night. */
+  honeyInk: '#7A4A00',
   acorn: '#E08A32',
   acornCap: '#8A5527',
   moss: '#5E9A4E',
@@ -90,6 +94,7 @@ const woodlandDark: Palette = {
   honeyDeep: '#F0AE38',
   honeySoft: '#3A2E17',
   onHoney: '#2A1D14',
+  honeyInk: '#F3C46A',
   acorn: '#E89545',
   acornCap: '#C98A55',
   moss: '#6FAE5E',
@@ -384,8 +389,8 @@ export const THEMES: Theme[] = [
 /** The theme by that name; Woodland if the name is unknown (say, from a newer backup). */
 export const themeNamed = (name: string) => THEMES.find((t) => t.key === name) ?? THEMES[0];
 
-// The web build (desktop) stays light for now; phones follow the system.
-let scheme: Scheme = Platform.OS !== 'web' && Appearance.getColorScheme() === 'dark' ? 'dark' : 'light';
+// Phones and the desktop app both start on the system's light or dark setting.
+let scheme: Scheme = Appearance.getColorScheme() === 'dark' ? 'dark' : 'light';
 let theme: ThemeName = 'woodland';
 
 /**
@@ -395,6 +400,12 @@ let theme: ThemeName = 'woodland';
 export const colors: Palette = { ...themeNamed(theme)[scheme] };
 
 export const isDark = () => scheme === 'dark';
+
+/**
+ * A wash of the ink colour: the fill of a summary card, and of anything else that should
+ * sit a shade off whatever ground it is on. Call it inside `themed` or at render time.
+ */
+export const wash = () => `${colors.ink}${scheme === 'dark' ? '17' : '0F'}`;
 
 const rebuilders: (() => void)[] = [];
 
@@ -429,7 +440,61 @@ export const fonts = {
   displaySoft: 'Fredoka_600SemiBold',
 } as const;
 
+const numeric = { fontFamily: fonts.semibold, fontVariant: ['tabular-nums'] } satisfies TextStyle;
+
 export const radius = {
   card: 30,
   pill: 999,
+} as const;
+
+/**
+ * Type scale. Two voices:
+ *  - Fredoka (`display`) is hani speaking: the logo, Hazel's bubbles, buttons, and the
+ *    welcome tour.
+ *  - Inter Tight is everything else: titles, figures, what you wrote (task, note, folder
+ *    and place names) and the small working parts (chips, counts, filters, meta lines).
+ * Spread a step into a style and add the colour: `{ ...type.item, color: colors.ink }`.
+ */
+export const type = {
+  /** Name of a block, at the top of its sheet. */
+  screen: { fontFamily: fonts.bold, fontSize: 36, lineHeight: 42, letterSpacing: -1.5 },
+  /** Heading of a list on the ground ("Recent expenses", "My collections"). */
+  section: { fontFamily: fonts.bold, fontSize: 20, lineHeight: 26, letterSpacing: -0.5 },
+  numeric,
+  /** The headline figure of a summary card. */
+  figure: { ...numeric, fontSize: 36, lineHeight: 46 },
+  /** Big figure in a hero. */
+  hero: { fontFamily: fonts.bold, fontSize: 44, lineHeight: 52, letterSpacing: -1.6 },
+  /** Screen title. */
+  title: { fontFamily: fonts.bold, fontSize: 28, lineHeight: 34, letterSpacing: -1 },
+  /** Section heading inside a screen. */
+  heading: { fontFamily: fonts.bold, fontSize: 20, lineHeight: 26, letterSpacing: -0.5 },
+  /** A label in hani's voice: a button, a bubble. */
+  label: { fontFamily: fonts.displaySoft, fontSize: 15, lineHeight: 20 },
+  /** A thing the user named, as a row in a list. */
+  item: { fontFamily: fonts.semibold, fontSize: 16, lineHeight: 21 },
+  /** The same inside something else (a sub-task, a note in a folder). */
+  itemSmall: { fontFamily: fonts.medium, fontSize: 15, lineHeight: 20 },
+  body: { fontFamily: fonts.medium, fontSize: 14, lineHeight: 20 },
+  meta: { fontFamily: fonts.medium, fontSize: 12.5, lineHeight: 17 },
+  /** Chips, counts and filter pills. */
+  chip: { fontFamily: fonts.semibold, fontSize: 13, lineHeight: 17 },
+  chipSmall: { fontFamily: fonts.bold, fontSize: 12, lineHeight: 16 },
+} as const;
+
+/**
+ * Phone sizes. `min` is the smallest area a finger can press; a thing may be drawn smaller
+ * and reach it with `hitSlop` (a chip: 4 above and below, with 8 between rows). Use them as
+ * `minHeight`, so larger text can grow the control.
+ */
+export const touch = { min: 48, bar: 56, row: 52, rowTall: 64, chip: 40, field: 52 } as const;
+
+/** Spacing steps, in points. */
+export const space = {
+  xs: 4,
+  sm: 8,
+  md: 12,
+  lg: 16,
+  xl: 20,
+  xxl: 28,
 } as const;

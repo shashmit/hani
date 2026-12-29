@@ -1,4 +1,3 @@
-import * as Haptics from 'expo-haptics';
 import { useEffect, useRef } from 'react';
 import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import Animated, {
@@ -13,13 +12,14 @@ import Animated, {
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 
+import { haptics } from '@/lib/haptics';
 import { fonts, themed } from '@/theme';
 import { ACORN_ORIGIN, AcornLayer, FaceLayer, TeethLayer } from './HazelFace';
 
 /** Matches the native splash: a 200dp image whose artwork spans 70% of it. */
 const FACE = 140;
 
-const tick = () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+const tick = haptics.tap;
 
 /**
  * Plays once at launch, picking up exactly where the native splash leaves off (Hazel

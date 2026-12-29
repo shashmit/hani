@@ -1,5 +1,4 @@
 import { Feather } from '@expo/vector-icons';
-import * as Haptics from 'expo-haptics';
 import { useEffect, useState, type ComponentProps } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, {
@@ -14,10 +13,11 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 
+import { haptics } from '@/lib/haptics';
 import { usePrefs, usePrefsReady } from '@/store/prefs';
 import { fonts, themed } from '@/theme';
 
-type Target = 'plus' | 'bar' | 'hazel';
+type Target = 'plus' | 'bar';
 
 type Step = {
   target: Target;
@@ -30,8 +30,8 @@ const SCRIM = 'rgba(18,12,8,0.74)';
 const MOVE = { damping: 20, stiffness: 220, mass: 0.8 };
 
 /**
- * The four things worth knowing, shown once on the home screen after the welcome tour:
- * add, move between blocks, jump or reorder, settings. Each step lights up the real
+ * Dock controls, shown once on the home screen after the welcome tour:
+ * add, move between blocks, and reorder. Each step lights up the real
  * control in the dock. Tap anywhere for the next one; Skip ends it.
  */
 export function Guide({
@@ -39,15 +39,12 @@ export function Guide({
   height,
   dockY,
   pillWidth,
-  nextTitle,
 }: {
   width: number;
   height: number;
   /** Centre of the resting dock, from the top of the screen. */
   dockY: number;
   pillWidth: number;
-  /** Name of the block one pull away. */
-  nextTitle: string;
 }) {
   const ready = usePrefsReady();
   const guided = usePrefs((s) => s.guided);
@@ -70,12 +67,12 @@ export function Guide({
   }, [wanted]);
 
   const steps: Step[] = [
-    { target: 'plus', icon: 'plus', title: 'Tap + to add', body: 'It adds to whichever block you are on.' },
+    { target: 'plus', icon: 'plus', title: 'Tap + to add', body: 'It adds to the block you are on. Hold it to add anything else.' },
     {
       target: 'bar',
-      icon: 'chevrons-up',
-      title: 'Pull the bar up',
-      body: `Takes you to ${nextTitle}. Pull down to come back.`,
+      icon: 'move',
+      title: 'Switch sections',
+      body: 'Tap or slide to switch sections. Tap hani at the top of any section for settings.',
     },
     {
       target: 'bar',
@@ -83,21 +80,15 @@ export function Guide({
       title: 'Hold the bar',
       body: 'Jump to any block, or drag the rows to change their order.',
     },
-    {
-      target: 'hazel',
-      icon: 'settings',
-      title: 'Tap Hazel for settings',
-      body: 'Budget, currency, theme and import.',
-    },
   ];
 
   // The lit-up hole: a see-through shape with a very thick scrim-coloured border.
   const edge = Math.max(width, height);
-  const end = pillWidth / 2 - 28;
+  const end = pillWidth / 2 - 32;
   const hole = (t: Target) =>
     t === 'bar'
-      ? { cx: width / 2, w: pillWidth + 12, h: 68 }
-      : { cx: width / 2 + (t === 'plus' ? end : -end), w: 54, h: 54 };
+      ? { cx: width / 2, w: pillWidth + 12, h: 76 }
+      : { cx: width / 2 + end, w: 62, h: 62 };
 
   const first = hole(steps[0].target);
   const cx = useSharedValue(first.cx);
@@ -139,12 +130,12 @@ export function Guide({
   if (!wanted || !shown) return null;
 
   const done = () => {
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    haptics.confirm();
     setGuided(true);
   };
   const next = () => {
     if (step >= steps.length - 1) return done();
-    Haptics.selectionAsync().catch(() => {});
+    haptics.tick();
     setStep(step + 1);
   };
 
@@ -163,7 +154,7 @@ export function Guide({
         <Animated.View style={[styles.ring, ringStyle]} />
       </Pressable>
 
-      <View style={[styles.card, { bottom: height - dockY + 34 + 26 }]}>
+      <View style={[styles.card, { bottom: height - dockY + 38 + 26 }]}>
         <Animated.View key={step} entering={FadeInDown.duration(240)} style={styles.row}>
           <View style={styles.badge}>
             <Feather name={s.icon} size={20} color={styles.badgeIcon.color} />

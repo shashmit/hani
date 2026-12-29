@@ -1,67 +1,77 @@
-import { usePathname } from 'expo-router';
-import { useEffect } from 'react';
-import { BackHandler, Platform, StyleSheet } from 'react-native';
-import Animated, { FadeInLeft, FadeInRight } from 'react-native-reanimated';
+import { useFocusEffect } from 'expo-router';
+import { useCallback, useEffect } from 'react';
+import { BackHandler, StyleSheet, View } from 'react-native';
+import Animated, { FadeInRight, FadeOut } from 'react-native-reanimated';
 
+import { BookmarksDesk } from '@/components/bookmarks/BookmarksDesk';
 import { BookmarksHome } from '@/components/bookmarks/BookmarksHome';
 import { CollectionPage } from '@/components/bookmarks/CollectionPage';
-import { useDialog } from '@/lib/ask';
-import { useBlockActive } from '@/lib/blockSpace';
+import { BlockActive, useBlockActive } from '@/lib/blockSpace';
 import { useIsDesktop } from '@/lib/useDesktop';
 import { scopeKey, scopeParent, useBookmarks } from '@/store/bookmarks';
+import { themed } from '@/theme';
+
+/** Bookmarks: a list with a side column on the desktop, its own pages on the phone. */
+export function BookmarksBlock() {
+  return useIsDesktop() ? <BookmarksDesk /> : <BookmarksPhone />;
+}
 
 /**
- * Bookmarks, Raindrop-style. Opens on a home page of collections (All items, Unsorted,
- * Favorites, Trash, and your own collection tree); tap one to see its links. Back
- * (button or Android back) steps up a collection at a time, then home.
+ * Bookmarks, Raindrop-style. Opens on a home page of collections; tap one, or one of the
+ * built-in places (All, Unsorted, Favorites, Trash), to see its links over the home page.
+ * Back (button or Android back) steps up a collection at a time, then home, which is still
+ * where you left it: scrolled as it was, with what you were searching for.
  */
-export function BookmarksBlock() {
+function BookmarksPhone() {
   const scope = useBookmarks((s) => s.scope);
   const collections = useBookmarks((s) => s.collections);
   const setScope = useBookmarks((s) => s.setScope);
   const onScreen = useBlockActive();
-  const desktop = useIsDesktop();
-  const pathname = usePathname();
+
+  // Its collection may go while it is open (deleted on another device).
+  const gone = typeof scope !== 'string' && !collections.some((c) => c.id === scope.collectionId);
+  useEffect(() => {
+    if (gone) setScope('home');
+  }, [gone, setScope]);
+  const home = scope === 'home' || gone;
 
   // Android back climbs out of a collection, but only while you're looking at Bookmarks.
-  useEffect(() => {
-    if (!onScreen || scope === 'home') return;
+  // A sheet over them has the button first.
+  useFocusEffect(useCallback(() => {
+    if (!onScreen || home) return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
       setScope(scopeParent(scope, collections));
       return true;
     });
     return () => sub.remove();
-  }, [onScreen, scope, collections, setScope]);
+  }, [onScreen, home, scope, collections, setScope]));
 
-  // Desktop: Esc does the same. Bubble phase on purpose: drawers, forms, dialogs and side
-  // panels catch Esc first (capture + stopPropagation), so they close before this fires.
-  useEffect(() => {
-    if (!desktop || !onScreen || scope === 'home' || pathname !== '/' || Platform.OS !== 'web') return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented || useDialog.getState().dialog) return;
-      setScope(scopeParent(scope, collections));
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [desktop, onScreen, scope, collections, setScope, pathname]);
-
-  // Desktop has the collections in the sidebar, so there is no home page: it opens on everything.
-  const home = scope === 'home' && !desktop;
-  useEffect(() => {
-    if (desktop && scope === 'home') setScope('all');
-  }, [desktop, scope, setScope]);
   return (
-    <Animated.View
-      // A fresh page per place: search and filters start clean in each one.
-      key={scopeKey(scope)}
-      entering={home ? FadeInLeft.duration(220) : FadeInRight.duration(220)}
-      style={styles.page}
-    >
-      {home ? <BookmarksHome /> : <CollectionPage />}
-    </Animated.View>
+    <View style={styles.page}>
+      <View style={[styles.page, !home && styles.hidden]}>
+        <BlockActive.Provider value={onScreen && home}>
+          <BookmarksHome />
+        </BlockActive.Provider>
+      </View>
+      {!home && (
+        <Animated.View
+          // A fresh page per place: search and filters start clean in each one.
+          key={scopeKey(scope)}
+          entering={FadeInRight.duration(220)}
+          exiting={FadeOut.duration(120)}
+          style={styles.over}
+        >
+          <CollectionPage />
+        </Animated.View>
+      )}
+    </View>
   );
 }
 
-const styles = StyleSheet.create({
-  page: { flex: 1 },
-});
+const styles = themed((colors) =>
+  StyleSheet.create({
+    page: { flex: 1 },
+    hidden: { display: 'none' },
+    over: { ...StyleSheet.absoluteFill, backgroundColor: colors.ground },
+  }),
+);

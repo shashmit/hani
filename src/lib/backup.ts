@@ -58,6 +58,8 @@ export type Backup = {
   exportedAt?: string;
   summary: BackupSummary;
   stores: Record<string, Plain>;
+  /** The photos in notes, by name, as base64. */
+  photos: Record<string, string>;
 };
 
 const isPlain = (v: unknown): v is Plain => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -113,7 +115,7 @@ export function isEmpty(s: BackupSummary) {
 }
 
 /** The text of a backup file for everything in the app right now. */
-export function makeBackup(now = new Date()): { name: string; text: string; summary: BackupSummary } {
+export function makeBackup(now = new Date(), photos: Record<string, string> = {}): { name: string; text: string; summary: BackupSummary } {
   const stores: Record<string, { version: number; state: Plain }> = {};
   const plain: Record<string, Plain> = {};
   for (const key of Object.keys(STORES)) {
@@ -123,7 +125,7 @@ export function makeBackup(now = new Date()): { name: string; text: string; summ
   const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
   return {
     name: `hani-backup-${day}.json`,
-    text: JSON.stringify({ app: 'hani', format: FORMAT, exportedAt: now.toISOString(), from: Platform.OS, stores }, null, 2),
+    text: JSON.stringify({ app: 'hani', format: FORMAT, exportedAt: now.toISOString(), from: Platform.OS, stores, ...(Object.keys(photos).length && { photos }) }, null, 2),
     summary: summarize(plain),
   };
 }
@@ -172,7 +174,8 @@ export async function readBackup(text: string): Promise<Backup> {
   }
   if (Object.keys(stores).length === 0) throw new Error('That backup has nothing in it that this hani can read.');
 
-  return { exportedAt: typeof file.exportedAt === 'string' ? file.exportedAt : undefined, summary: summarize(stores), stores };
+  const photos = Object.fromEntries(Object.entries(isPlain(file.photos) ? file.photos : {}).filter((e): e is [string, string] => typeof e[1] === 'string'));
+  return { photos, exportedAt: typeof file.exportedAt === 'string' ? file.exportedAt : undefined, summary: summarize(stores), stores };
 }
 
 /** Replaces what is in the app with the backup. Each store saves itself to the device. */

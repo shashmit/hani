@@ -1,17 +1,28 @@
-import * as Haptics from 'expo-haptics';
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useMemo, useState } from 'react';
 import { StyleSheet, Text, TextInput, View } from 'react-native';
 
+import { ExpenseSheet } from '@/components/money/ExpenseSheet';
 import { Card } from '@/components/ui/Card';
 import { PillButton } from '@/components/ui/PillButton';
-import { Chip, Field, Sheet, sheetStyles } from '@/components/ui/Sheet';
+import { Chip, Field, Sheet, sheetStyles, usePlaceholder } from '@/components/ui/Sheet';
+import type { By } from '@/lib/assist/useAssist';
 import { formatMoney } from '@/lib/format';
+import { haptics } from '@/lib/haptics';
+import { useIsDesktop } from '@/lib/useDesktop';
 import { useSettledFocus } from '@/lib/useSettledFocus';
 import { CATEGORIES, placeFill, spentByPlace, useExpenses, type CategoryId } from '@/store/expenses';
 import { colors, fonts, themed } from '@/theme';
 
+/** A new expense or, on the phone with `?id=`, one to change. */
 export default function AddExpense() {
+  const { id, heard, by } = useLocalSearchParams<{ id?: string; heard?: string; by?: By }>();
+  return useIsDesktop() ? <AddExpenseDesk /> : <ExpenseSheet key={id} id={id} heard={heard} by={by} />;
+}
+
+/** The desktop adds and edits in the list itself; this is only for whoever comes to this address. */
+function AddExpenseDesk() {
+  const placeholder = usePlaceholder();
   const { addExpense, currency, places, expenses } = useExpenses();
   const amountRef = useSettledFocus();
   const [amount, setAmount] = useState('');
@@ -36,7 +47,7 @@ export default function AddExpense() {
       category,
       placeId,
     });
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    haptics.confirm();
     router.back();
   };
 
@@ -67,7 +78,7 @@ export default function AddExpense() {
           value={title}
           onChangeText={setTitle}
           placeholder="e.g. Lunch with team"
-          placeholderTextColor={colors.faint}
+          placeholderTextColor={placeholder}
           style={sheetStyles.input}
           returnKeyType="done"
           onSubmitEditing={save}
@@ -142,8 +153,10 @@ const styles = themed((colors) =>
   },
   currency: { fontFamily: fonts.displaySoft, fontSize: 16, color: colors.cream, opacity: 0.78 },
   amount: {
+    // A browser won't let a field shrink below its default width otherwise.
+    minWidth: 0,
     flex: 1,
-    fontFamily: fonts.display,
+    fontFamily: fonts.bold,
     fontSize: 44,
     color: colors.cream,
     letterSpacing: -1,

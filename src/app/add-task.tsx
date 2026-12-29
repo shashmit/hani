@@ -1,42 +1,67 @@
 import { Feather } from '@expo/vector-icons';
-import * as Haptics from 'expo-haptics';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
-import { StyleSheet, Text, TextInput, View } from 'react-native';
+import { Keyboard, StyleSheet, Text, TextInput, View } from 'react-native';
 
+import { TaskDatePicker } from '@/components/tasks/TaskDatePicker';
+import { EditTaskSheet, NewTaskSheet } from '@/components/tasks/TaskForm';
 import { PillButton } from '@/components/ui/PillButton';
-import { Chip, Field, Sheet, sheetStyles } from '@/components/ui/Sheet';
-import { addDays, dateKey, dayTitle } from '@/lib/format';
+import { Chip, Field, Sheet, sheetStyles, usePlaceholder } from '@/components/ui/Sheet';
+import { useDraft } from '@/lib/drafts';
+import { addDays, dateKey, dayTitle, keyToDate } from '@/lib/format';
+import { haptics } from '@/lib/haptics';
+import { useIsDesktop } from '@/lib/useDesktop';
 import { useSettledFocus } from '@/lib/useSettledFocus';
 import { PRIORITIES, useTasks, type Priority } from '@/store/tasks';
 import { colors, fonts, themed } from '@/theme';
 
 /**
- * New task, or (when opened with ?parentId=) a new sub-task under an existing task.
- * "Add another" keeps the sheet open so a list of sub-tasks can be typed in one go.
+ * Phone: a new task, a sub-task of `parentId`, or the task `id` to edit. The desktop edits in
+ * its own side panel and only ever adds here.
  */
 export default function AddTask() {
-  const { parentId } = useLocalSearchParams<{ parentId?: string }>();
-  const { tasks, addTask, selectedDate } = useTasks();
+  const { id, parentId, heard } = useLocalSearchParams<{ id?: string; parentId?: string; heard?: string }>();
+  if (useIsDesktop()) return <AddTaskDesk parentId={parentId} />;
+  // Going from a task to one of its sub-tasks starts the form afresh.
+  return id ? <EditTaskSheet key={id} id={id} /> : <NewTaskSheet parentId={parentId} heard={heard} />;
+}
+
+/**
+ * Desktop: new task, or (when opened with ?parentId=) a new sub-task under an existing task.
+ * "Add another" keeps the sheet open so a list of sub-tasks can be typed in one go.
+ */
+function AddTaskDesk({ parentId }: { parentId?: string }) {
+  const placeholder = usePlaceholder();
+  const { tasks, addTask, selectedDate, setSelectedDate } = useTasks();
   const parent = parentId ? tasks.find((t) => t.id === parentId) : undefined;
 
-  const [title, setTitle] = useState('');
-  const [priority, setPriority] = useState<Priority>(parent?.priority ?? 'med');
-  const [date, setDate] = useState(selectedDate);
+  const today = dateKey();
+  const draft = useDraft(parentId ? `task:under:${parentId}` : 'task:new', {
+    title: '',
+    priority: parent?.priority ?? ('med' as Priority),
+    date: selectedDate,
+  });
+  const { title, priority, date } = draft.values;
+  const setTitle = (title: string) => draft.set({ title });
+  const setPriority = (priority: Priority) => draft.set({ priority });
+  const setDate = (date: string) => draft.set({ date });
+  const [calendarOpen, setCalendarOpen] = useState(false);
   const [added, setAdded] = useState(0);
   const input = useSettledFocus();
 
-  const today = dateKey();
-  // Offer today, tomorrow and whichever day is open on the Tasks block.
-  const dayChoices = [...new Set([today, addDays(today, 1), selectedDate])].sort();
+  const dayChoices = [today, addDays(today, 1)];
 
   const valid = title.trim().length > 0;
 
   const save = (keepOpen: boolean) => {
     if (!valid) return;
     addTask({ title: title.trim(), priority, date, parentId: parent?.id });
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-    if (!keepOpen) return router.back();
+    if (!parent) setSelectedDate(date);
+    haptics.confirm();
+    if (!keepOpen) {
+      draft.done();
+      return router.back();
+    }
     setTitle('');
     setAdded((n) => n + 1);
     input.current?.focus();
@@ -46,6 +71,7 @@ export default function AddTask() {
     <Sheet
       kicker="Tasks"
       title={parent ? 'New sub-task' : 'New task'}
+      draft={draft}
       footer={
         <View style={styles.footer}>
           <PillButton
@@ -85,7 +111,7 @@ export default function AddTask() {
           value={title}
           onChangeText={setTitle}
           placeholder={parent ? 'e.g. Book tickets' : 'e.g. Pay electricity bill'}
-          placeholderTextColor={colors.faint}
+          placeholderTextColor={placeholder}
           style={sheetStyles.input}
           returnKeyType="done"
           submitBehavior="submit"
@@ -100,6 +126,8 @@ export default function AddTask() {
               {dayChoices.map((d) => (
                 <Chip key={d} label={dayTitle(d)} selected={date === d} onPress={() => setDate(d)} />
               ))}
+              <Chip label={dayChoices.includes(date) ? 'Choose date' : keyToDate(date).toLocaleDateString(undefined, { dateStyle: 'medium' })}
+                selected={!dayChoices.includes(date)} onPress={() => { Keyboard.dismiss(); setCalendarOpen(true); }} />
             </View>
           </Field>
 
@@ -118,6 +146,7 @@ export default function AddTask() {
           </Field>
         </>
       )}
+      {calendarOpen && <TaskDatePicker title="Schedule task" selected={date} tasks={tasks} onPick={setDate} onClose={() => setCalendarOpen(false)} />}
     </Sheet>
   );
 }

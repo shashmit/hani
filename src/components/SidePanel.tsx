@@ -1,4 +1,4 @@
-import * as Haptics from 'expo-haptics';
+import { useFocusEffect } from 'expo-router';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { BackHandler, Keyboard, Platform, StyleSheet, View, useWindowDimensions, type ViewStyle } from 'react-native';
 import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
@@ -13,7 +13,9 @@ import Animated, {
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 
+import { haptics } from '@/lib/haptics';
 import { MotionClock } from '@/lib/motion';
+import { askEntries, type EntriesAsk } from '@/store/home';
 import { themed } from '@/theme';
 
 /**
@@ -50,6 +52,21 @@ export function useSidePanel() {
   const ctx = useContext(SidePanelContext);
   if (!ctx) throw new Error('useSidePanel must be used inside <SidePanelHost>');
   return ctx;
+}
+
+/**
+ * Opens All entries. With `ask` it comes up on that stretch of time, and with `search` with
+ * the cursor in its search field; leaving it puts it back to this month.
+ */
+export function useOpenEntries() {
+  const { open } = useSidePanel();
+  return useCallback(
+    (ask?: EntriesAsk) => {
+      askEntries(ask);
+      open('entries');
+    },
+    [open],
+  );
 }
 
 /** Same as `useSidePanel`, but `null` outside a <SidePanelHost> (e.g. on desktop). */
@@ -107,12 +124,13 @@ function settle(from: number, to: number) {
 /** A full drag across this share of the screen width takes the panel from closed to open. */
 const DRAG_SPAN = 0.8;
 
-const tap = () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+const tap = haptics.tap;
 
 export function SidePanelHost({
   panels,
   children,
   plain,
+  overlay,
 }: {
   /** The home side draws on the host's own ground (desktop); phones put their bark backdrop there. */
   plain?: boolean;
@@ -120,6 +138,8 @@ export function SidePanelHost({
   panels: Record<string, React.ReactNode>;
   /** The home screen. */
   children: React.ReactNode;
+  /** Floats over home and panels alike (the undo bar). */
+  overlay?: React.ReactNode;
 }) {
   // Sized to the host, which is the whole screen on phones and one column on desktop.
   const screen = useWindowDimensions();
@@ -155,15 +175,18 @@ export function SidePanelHost({
     settled(false, activeKey.get());
   }, [progress, settled, activeKey]);
 
-  // Android back button closes the panel instead of leaving the app.
-  useEffect(() => {
-    if (!isOpen) return;
-    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      close();
-      return true;
-    });
-    return () => sub.remove();
-  }, [isOpen, close]);
+  // Android back button closes the panel instead of leaving the app. A sheet opened over
+  // the panel has the button first.
+  useFocusEffect(
+    useCallback(() => {
+      if (!isOpen) return;
+      const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+        close();
+        return true;
+      });
+      return () => sub.remove();
+    }, [isOpen, close]),
+  );
 
   // On desktop, Escape closes the panel. (Open forms and dialogs catch Escape first.)
   useEffect(() => {
@@ -203,6 +226,7 @@ export function SidePanelHost({
             {panels[key]}
           </PanelLayer>
         ))}
+        {overlay}
       </View>
     </SidePanelContext.Provider>
   );

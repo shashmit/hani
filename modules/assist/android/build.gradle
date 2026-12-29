@@ -1,0 +1,24 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'com.drai.hani.assist'
+version = '1.0.0'
+
+android {
+  namespace "com.drai.hani.assist"
+  defaultConfig {
+    versionCode 1
+    versionName "1.0.0"
+    consumerProguardFiles "consumer-rules.pro"
+  }
+}
+
+dependencies {
+  // Both run Google's model on the phone itself. They need Android 8 (see minSdkVersion in app.json).
+  implementation "com.google.mlkit:genai-prompt:1.0.0"
+  implementation "com.google.mlkit:genai-speech-recognition:1.0.0-beta1"
+  // Finds printed text and where it is in a photo. The letters it knows (Latin) come with the app, about 4 MB.
+  implementation "com.google.mlkit:text-recognition:16.0.1"
+}

@@ -1,14 +1,19 @@
 import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
-import * as Haptics from 'expo-haptics';
 
 import { ask } from '@/lib/ask';
 import { currentSummary, isEmpty, makeBackup, readBackup, restoreBackup, type BackupSummary } from '@/lib/backup';
 import { canShare, saveBackupFile, shareBackupFile } from '@/lib/backupFile';
+import { dropDrafts } from '@/lib/drafts';
+import { haptics } from '@/lib/haptics';
+import { readPhotos, writePhotos } from '@/lib/photos';
+import { clearUndo } from '@/lib/undo';
+import { useNotes } from '@/store/notes';
+import { useSync } from '@/sync';
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
-const good = () => Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-const bad = () => Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+const good = haptics.confirm;
+const bad = haptics.reject;
 const reason = (e: unknown, fallback: string) => (e instanceof Error && e.message ? e.message : fallback);
 
 /** "12 expenses, 4 tasks, 30 links and 2 notes", leaving out what there is none of. */
@@ -27,8 +32,16 @@ export function describe(s: BackupSummary) {
 }
 
 /** Saves everything in the app to a backup file you choose a place for. */
-export function exportBackup() {
-  const { name, text, summary } = makeBackup();
+export async function exportBackup() {
+  const names = useNotes.getState().notes.flatMap((n) => n.photos ?? []);
+  let made: ReturnType<typeof makeBackup>;
+  try {
+    made = makeBackup(new Date(), await readPhotos(names));
+  } catch (e) {
+    bad();
+    return ask("Couldn't make the backup", reason(e, 'The photos in your notes could not be read.'), [{ text: 'OK', style: 'cancel' }]);
+  }
+  const { name, text, summary } = made;
   const run = async (how: 'save' | 'share') => {
     try {
       if (how === 'share') return await shareBackupFile(name, text);
@@ -68,12 +81,23 @@ export async function importBackup(onDone?: () => void) {
     const when = made && !Number.isNaN(made.getTime()) ? ` from ${made.toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}` : '';
     const here = currentSummary();
     const replaces = isEmpty(here) ? '' : ` It replaces what is here now: ${describe(here)}.`;
-    ask('Restore this backup?', `${asset.name}${when} holds ${describe(backup.summary)}.${replaces}`, [
+    // With sync on, the restored stash is what every device ends up with.
+    const synced = useSync.getState().on ? ' Sync is on, so your other devices will be changed to match.' : '';
+    ask('Restore this backup?', `${asset.name}${when} holds ${describe(backup.summary)}.${replaces}${synced}`, [
       {
         text: 'Restore',
         style: isEmpty(here) ? 'default' : 'destructive',
-        onPress: () => {
+        onPress: async () => {
+          try {
+            await writePhotos(backup.photos);
+          } catch (e) {
+            // Nothing has been replaced yet.
+            bad();
+            return ask("Couldn't restore the photos", reason(e, 'There may not be enough free space.'), [{ text: 'OK', style: 'cancel' }]);
+          }
           restoreBackup(backup);
+          clearUndo();
+          dropDrafts();
           good();
           onDone?.();
         },

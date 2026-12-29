@@ -9,12 +9,16 @@ import { colors } from '@/theme';
 export function Acorn({
   size = 18,
   empty,
-  emptyColor = 'rgba(42,29,20,0.13)',
+  // A wash of the ink colour, so the silhouette shows on light and dark grounds alike.
+  emptyColor = `${colors.ink}24`,
+  day,
   style,
 }: {
   size?: number;
   empty?: boolean;
   emptyColor?: string;
+  /** In its daytime colours at night too: on something light, or on the green hill. */
+  day?: boolean;
   style?: StyleProp<ViewStyle>;
 }) {
   const h = size * 1.14;
@@ -28,7 +32,7 @@ export function Acorn({
           top: capH * 0.7,
           width: nutW,
           height: h - capH * 0.7,
-          backgroundColor: empty ? emptyColor : colors.acorn,
+          backgroundColor: empty ? emptyColor : day ? '#E08A32' : colors.acorn,
           borderTopLeftRadius: nutW * 0.2,
           borderTopRightRadius: nutW * 0.2,
           borderBottomLeftRadius: nutW * 0.5,
@@ -39,7 +43,7 @@ export function Acorn({
         style={{
           width: size,
           height: capH,
-          backgroundColor: empty ? emptyColor : colors.acornCap,
+          backgroundColor: empty ? emptyColor : day ? '#8A5527' : colors.acornCap,
           borderTopLeftRadius: size * 0.5,
           borderTopRightRadius: size * 0.5,
           borderBottomLeftRadius: size * 0.14,

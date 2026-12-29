@@ -1,8 +1,8 @@
 import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
-import * as Haptics from 'expo-haptics';
 
 import { ask } from '@/lib/ask';
+import { haptics } from '@/lib/haptics';
 import { parseImport } from '@/lib/importBookmarks';
 import { isLive, useBookmarks } from '@/store/bookmarks';
 import { plural } from './meta';
@@ -44,7 +44,7 @@ export async function importFromFile() {
         text: `Import ${plural(fresh, 'link')}`,
         onPress: () => {
           const r = importLinks(links);
-          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+          haptics.confirm();
           ask(
             'Imported',
             `${plural(r.added, 'link')} added${r.collections ? `, ${plural(r.collections, 'new collection')} created` : ''}.`,
@@ -55,7 +55,7 @@ export async function importFromFile() {
       { text: 'Cancel', style: 'cancel' },
     ]);
   } catch (e) {
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+    haptics.reject();
     ask("Couldn't import", e instanceof Error && e.message ? e.message : `${name || 'That file'} could not be read.`, [
       { text: 'OK', style: 'cancel' },
     ]);

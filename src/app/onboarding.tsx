@@ -1,5 +1,4 @@
 import { Feather } from '@expo/vector-icons';
-import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
 import { useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, useWindowDimensions, View, type StyleProp, type ViewStyle } from 'react-native';
@@ -37,6 +36,7 @@ import {
   TasksScene,
 } from '@/components/onboarding/Scenes';
 import { importBackup } from '@/lib/backupActions';
+import { haptics } from '@/lib/haptics';
 import { usePrefs } from '@/store/prefs';
 import { colors, fonts, themed, type Palette } from '@/theme';
 
@@ -117,7 +117,7 @@ const PAGES: Page[] = [
     ground: 'groundNotes',
     kicker: 'One thing at a time',
     title: 'One block on screen.',
-    body: 'Jumping between tasks leaves part of your attention stuck on the last one. Researcher Sophie Leroy named it attention residue. So hani shows one block at a time: pull the dock to move along, hold it to jump anywhere or reorder.',
+    body: 'Jumping between tasks leaves part of your attention stuck on the last one. Researcher Sophie Leroy named it attention residue. So hani shows one block at a time: slide across the dock to choose a block, or tap a section to open it. Hold the dock to reorder.',
     source: 'Leroy, 2009',
     quip: 'One nut at a time.',
   },
@@ -150,7 +150,7 @@ export default function Onboarding() {
   // The page "arrives" as soon as it is more than half on screen, so its words and
   // picture start moving while the swipe is still settling.
   const onPage = (i: number) => {
-    Haptics.selectionAsync().catch(() => {});
+    haptics.tick();
     setPage(i);
   };
   useAnimatedReaction(
@@ -171,7 +171,7 @@ export default function Onboarding() {
   };
   const finish = () => {
     if (leaving) return;
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    haptics.confirm();
     if (reduce) return leave();
     // A handful of acorns goes up first.
     setLeaving(true);

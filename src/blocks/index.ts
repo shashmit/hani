@@ -18,13 +18,15 @@ export type BlockDef = {
   /** Where the dock's + button goes while this block is on screen. */
   addRoute: '/add-expense' | '/add-task' | '/add-bookmark' | '/add-note';
   addLabel: string;
-  /** Background colour of this block's sheet (read live: it follows light/dark). */
-  ground: string;
+  /** The same in the menu you get by holding the + ("Add": "Expense"). */
+  addName: string;
+  /** Theme tint for this section’s icon in the navigation menu. */
+  menuTint: string;
 };
 
 /**
  * The home screen is a vertical stack of full-screen "blocks" (sheets).
- * Pull the dock to move between neighbours, or hold it to jump to any block.
+ * Slide across the dock to switch sections, or hold it to jump to any block.
  * Add a new block here.
  */
 export const BLOCKS: BlockDef[] = [
@@ -36,7 +38,8 @@ export const BLOCKS: BlockDef[] = [
     Component: ExpensesBlock,
     addRoute: '/add-expense',
     addLabel: 'Add expense',
-    get ground() {
+    addName: 'Expense',
+    get menuTint() {
       return colors.ground;
     },
   },
@@ -48,7 +51,8 @@ export const BLOCKS: BlockDef[] = [
     Component: TasksBlock,
     addRoute: '/add-task',
     addLabel: 'Add task',
-    get ground() {
+    addName: 'Task',
+    get menuTint() {
       return colors.groundTasks;
     },
   },
@@ -60,7 +64,8 @@ export const BLOCKS: BlockDef[] = [
     Component: BookmarksBlock,
     addRoute: '/add-bookmark',
     addLabel: 'Add bookmark',
-    get ground() {
+    addName: 'Link',
+    get menuTint() {
       return colors.groundBookmarks;
     },
   },
@@ -72,7 +77,8 @@ export const BLOCKS: BlockDef[] = [
     Component: NotesBlock,
     addRoute: '/add-note',
     addLabel: 'New note',
-    get ground() {
+    addName: 'Note',
+    get menuTint() {
       return colors.groundNotes;
     },
   },

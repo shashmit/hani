@@ -26,6 +26,8 @@ export type Expense = {
   /** Optional place this expense is tagged with; it draws down that place's budget. */
   placeId?: string;
   createdAt: number;
+  /** When it was last changed, if it was: sync dates it by this rather than by the day it was spent. */
+  updatedAt?: number;
 };
 
 /** A named pot of money inside the monthly budget, e.g. "FreshMart · $300". */
@@ -44,7 +46,9 @@ type ExpensesState = {
   monthlyBudget: number;
   expenses: Expense[];
   places: Place[];
-  addExpense: (e: Omit<Expense, 'id' | 'createdAt'>) => void;
+  /** Without `createdAt` it is spent now. */
+  addExpense: (e: Omit<Expense, 'id' | 'createdAt' | 'updatedAt'> & { createdAt?: number }) => void;
+  updateExpense: (id: string, patch: Partial<Pick<Expense, 'title' | 'amount' | 'category' | 'placeId' | 'createdAt'>>) => void;
   addPlace: (p: { name: string; amount: number }) => void;
   updatePlace: (id: string, p: { name: string; amount: number }) => void;
   removePlace: (id: string) => void;
@@ -53,15 +57,42 @@ type ExpensesState = {
   setCurrency: (c: Currency) => void;
 };
 
+/**
+ * Newest first. The saved list mostly is already, but sync and undo put a record back where
+ * it was, so one whose day has changed can sit in the wrong spot. Sort wherever it is shown.
+ */
+export function newestFirst(list: Expense[]) {
+  return [...list].sort((a, b) => b.createdAt - a.createdAt);
+}
+
+/** Puts an expense in its place by date: the list is kept newest first. */
+function insertByDate(list: Expense[], e: Expense) {
+  const at = list.findIndex((x) => x.createdAt <= e.createdAt);
+  return at < 0 ? [...list, e] : [...list.slice(0, at), e, ...list.slice(at)];
+}
+
 export const useExpenses = create<ExpensesState>()(
   persist(
     (set) => ({
-      currency: 'USD',
+      currency: 'INR',
       monthlyBudget: 0,
       expenses: [],
       places: [],
-      addExpense: (e) =>
-        set((s) => ({ expenses: [{ ...e, id: uid(), createdAt: Date.now() }, ...s.expenses] })),
+      addExpense: ({ createdAt, ...e }) =>
+        set((s) => ({
+          expenses:
+            createdAt === undefined
+              ? [{ ...e, id: uid(), createdAt: Date.now() }, ...s.expenses]
+              : insertByDate(s.expenses, { ...e, id: uid(), createdAt, updatedAt: Date.now() }),
+        })),
+      updateExpense: (id, patch) =>
+        set((s) => {
+          const was = s.expenses.find((x) => x.id === id);
+          if (!was) return s;
+          const next = { ...was, ...patch, updatedAt: Date.now() };
+          if (next.createdAt === was.createdAt) return { expenses: s.expenses.map((x) => (x.id === id ? next : x)) };
+          return { expenses: insertByDate(s.expenses.filter((x) => x.id !== id), next) };
+        }),
       addPlace: ({ name, amount }) =>
         set((s) => ({
           places: [

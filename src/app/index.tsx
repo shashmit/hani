@@ -2,11 +2,12 @@ import { Redirect } from 'expo-router';
 import { useMemo } from 'react';
 
 import { BLOCKS } from '@/blocks';
-import { BlockPager } from '@/components/BlockPager';
+import { BlockPager, DOCK_H } from '@/components/BlockPager';
 import { DesktopHome } from '@/components/desktop/DesktopHome';
 import { EntriesPanel } from '@/components/EntriesPanel';
-import { HomeHeader } from '@/components/HomeHeader';
 import { SidePanelHost } from '@/components/SidePanel';
+import { UndoBar } from '@/components/ui/UndoBar';
+import { useDayFollow } from '@/lib/dayFollow';
 import { useIsDesktop } from '@/lib/useDesktop';
 import { orderBlocks, useLayout } from '@/store/layout';
 import { usePrefs, usePrefsReady } from '@/store/prefs';
@@ -24,8 +25,17 @@ export default function Home() {
   if (prefsReady && !onboarded) return <Redirect href="/onboarding" />;
 
   return (
-    <SidePanelHost panels={{ entries: <EntriesPanel /> }}>
-      <BlockPager blocks={blocks} header={<HomeHeader />} onReorder={setOrder} />
-    </SidePanelHost>
+    <>
+      <DayFollow />
+      <SidePanelHost panels={{ entries: <EntriesPanel /> }} overlay={<UndoBar dock={DOCK_H} />}>
+        <BlockPager blocks={blocks} onReorder={setOrder} />
+      </SidePanelHost>
+    </>
   );
+}
+
+/** Keeps "today" right in an app that stays open for days. On its own, so home isn't redrawn with it. */
+function DayFollow() {
+  useDayFollow();
+  return null;
 }

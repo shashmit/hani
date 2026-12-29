@@ -2,83 +2,94 @@ import { Feather } from '@expo/vector-icons';
 import { router, usePathname } from 'expo-router';
 import { useMemo, type ComponentProps, type ReactNode } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import Animated, { FadeIn } from 'react-native-reanimated';
 
-import type { BlockDef } from '@/blocks';
+import { BLOCKS } from '@/blocks';
 import { HazelFace } from '@/components/mascot/HazelFace';
+import { useNoteActions } from '@/components/notes/useNoteActions';
+import type { Anchor } from '@/lib/deskMenu';
 import { addDays, dateKey, isSameMonth } from '@/lib/format';
 import { contextMenuProps } from '@/lib/useDesktop';
 import { flattenCollections, isLive, scopeKey, useBookmarks, type BookmarkScope } from '@/store/bookmarks';
+import { useDesk, type BlockKey } from '@/store/desk';
 import { useExpenses } from '@/store/expenses';
-import { useNotes } from '@/store/notes';
+import { orderBlocks, useLayout } from '@/store/layout';
+import { folderLook, folderSubtree, useNotes, type Folder } from '@/store/notes';
 import { useTasks } from '@/store/tasks';
 import { colors, fonts, themed } from '@/theme';
 
 import { useBookmarkActions } from '../bookmarks/useBookmarkActions';
-import { DRAG_REGION, MOD, ON_BARK, RAIL_W, SIDEBAR_W, TOP_CLEAR } from './frame';
+import { atHome, goTo, keysOf } from './commands';
+import { DeskIconButton } from './controls';
+import { desk, deskType, DRAG_REGION, LIGHTS_W, R, RAIL_W, SIDEBAR_W, TOP_CLEAR } from './frame';
 
 type Icon = ComponentProps<typeof Feather>['name'];
-type Hover = { hovered?: boolean; pressed?: boolean };
+type Hover = { hovered?: boolean };
 
 /**
- * The window's left edge, drawn straight on the bark: the add button, the blocks, and
- * under the open block its own places to go (collections, days, recent notes). Folds
- * down to a strip of icons.
+ * The window's left edge: the blocks, and under the open block the narrower places inside it.
+ * A block's own row is its whole view (every entry, today, all links, all notes), so nothing
+ * under it repeats that. Exactly one row is filled: where you are. Right-click a
+ * collection or folder for more. Folds down to a strip of icons.
  */
 export function Sidebar({
-  blocks,
-  index,
-  onSelect,
-  rail,
-  onToggleRail,
-  addKey,
   settings = false,
+  block,
 }: {
-  blocks: BlockDef[];
-  index: number;
-  onSelect: (i: number) => void;
-  rail: boolean;
-  onToggleRail: () => void;
-  addKey: Record<string, string>;
   /** Settings is open: its row is the lit one, and no block is. */
   settings?: boolean;
+  /** The block a full page belongs to, if it isn't the one the window is on. */
+  block?: string;
 }) {
-  const block = blocks[index] ?? blocks[0];
+  const order = useLayout((s) => s.order);
+  const rail = useLayout((s) => s.railOnly);
+  const setRail = useLayout((s) => s.setRailOnly);
+  const blocks = useMemo(() => orderBlocks(BLOCKS, order), [order]);
+  const picked = useDesk((s) => s.block);
+  const current = settings ? null : (block ?? picked ?? blocks[0].key);
+  const counts = useCounts();
+  const childIsCurrent = useChildIsCurrent();
+  const atRoot = usePathname() === '/';
+
   const openSettings = () => {
     if (!settings) router.push('/settings');
   };
-  const counts = useCounts();
+  // Pressing the open block's own row goes back to its first view.
+  const press = (key: BlockKey) => {
+    if (key === current && atRoot) toRoot(key);
+    goTo(key);
+  };
 
   if (rail) {
     return (
       <View style={[styles.root, { width: RAIL_W }]}>
         <View style={styles.clear} {...DRAG_REGION} />
         <View style={styles.railBody}>
-          <Pressable
-            onPress={() => router.push(block.addRoute)}
-            style={({ hovered }: Hover) => [styles.railAdd, hovered && styles.addHover]}
-            accessibilityRole="button"
-            accessibilityLabel={block.addLabel}
-          >
-            <Feather name="plus" size={20} color={colors.onHoney} />
-          </Pressable>
-          <View style={styles.railGap} />
-          {blocks.map((b, i) => (
-            <Pressable
-              key={b.key}
-              onPress={() => onSelect(i)}
-              style={({ hovered }: Hover) => [styles.railItem, hovered && styles.hover, i === index && !settings && styles.railOn]}
-              accessibilityRole="tab"
-              aria-selected={i === index && !settings}
-              accessibilityLabel={b.title}
-            >
-              <Feather name={b.icon} size={19} color={i === index && !settings ? colors.onHoney : ON_BARK.soft} />
-            </Pressable>
-          ))}
+          {blocks.map((b) => {
+            const on = b.key === current;
+            return (
+              <Pressable
+                key={b.key}
+                onPress={() => press(b.key as BlockKey)}
+                style={({ hovered }: Hover) => [styles.railItem, hovered && !on && styles.hover, on && styles.on]}
+                accessibilityRole="tab"
+                aria-selected={on}
+                accessibilityLabel={b.title}
+              >
+                <Feather name={b.icon} size={18} color={on ? colors.cream : colors.inkSoft} />
+              </Pressable>
+            );
+          })}
         </View>
         <View style={styles.railFoot}>
-          <IconButton icon="settings" label="Settings" on={settings} onPress={openSettings} />
-          <IconButton icon="sidebar" label="Show sidebar" onPress={onToggleRail} />
+          <Pressable
+            onPress={openSettings}
+            style={({ hovered }: Hover) => [styles.railItem, hovered && !settings && styles.hover, settings && styles.on]}
+            accessibilityRole="button"
+            accessibilityLabel="Settings"
+          >
+            <Feather name="settings" size={18} color={settings ? colors.cream : colors.inkSoft} />
+          </Pressable>
+          <DeskIconButton icon="sidebar" label="Show the sidebar" keys={keysOf('sidebar')} onPress={() => setRail(false)} />
         </View>
       </View>
     );
@@ -87,60 +98,44 @@ export function Sidebar({
   return (
     <View style={[styles.root, { width: SIDEBAR_W }]}>
       <View style={[styles.clear, styles.clearRow]} {...DRAG_REGION}>
-        <IconButton icon="sidebar" label={`Hide sidebar (${MOD}\\)`} onPress={onToggleRail} />
-      </View>
-
-      <View style={styles.brand} {...DRAG_REGION}>
-        <HazelFace size={34} />
-        <View pointerEvents="none">
+        <View style={styles.brand} pointerEvents="none">
+          <HazelFace size={22} />
           <Text style={styles.logo}>hani</Text>
-          <Text style={styles.date}>
-            {new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' })}
-          </Text>
         </View>
+        <DeskIconButton icon="sidebar" label="Hide the sidebar" keys={keysOf('sidebar')} onPress={() => setRail(true)} />
       </View>
 
-      <Pressable
-        onPress={() => router.push(block.addRoute)}
-        style={({ hovered }: Hover) => [styles.add, hovered && styles.addHover]}
-        accessibilityRole="button"
-        accessibilityLabel={block.addLabel}
-      >
-        <Feather name="plus" size={17} color={colors.onHoney} />
-        <Text style={styles.addText}>{block.addLabel}</Text>
-        {addKey[block.key] && <Text style={styles.addKey}>{`${MOD}${addKey[block.key]}`}</Text>}
-      </Pressable>
-
-      <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.nav} showsVerticalScrollIndicator={false}>
-        <Text style={styles.label}>Blocks</Text>
+      <ScrollView style={styles.scroll} contentContainerStyle={styles.nav} showsVerticalScrollIndicator={false}>
         {blocks.map((b, i) => {
-          const on = i === index && !settings;
+          const key = b.key as BlockKey;
+          const open = key === current;
+          const on = open && !childIsCurrent[key];
           return (
-            <View key={b.key}>
+            <View key={key}>
               <Pressable
-                onPress={() => onSelect(i)}
-                style={({ hovered }: Hover) => [styles.row, hovered && !on && styles.hover, on && styles.rowOn]}
+                onPress={() => press(key)}
+                style={({ hovered }: Hover) => [styles.row, hovered && !on && styles.hover, on && styles.on]}
                 accessibilityRole="tab"
-                aria-selected={on}
-                accessibilityLabel={`${b.title} (${MOD}${i + 1})`}
+                aria-selected={open}
+                accessibilityLabel={`${b.title}, ${keysOf(`go-${key}`)}`}
               >
                 {({ hovered }: Hover) => (
                   <>
-                    <Feather name={b.icon} size={17} color={on ? colors.onHoney : ON_BARK.soft} />
-                    <Text style={[styles.rowText, on && styles.rowTextOn]}>{b.title}</Text>
-                    <Text style={[styles.count, on && styles.countOn]}>
-                      {hovered && !on ? `${MOD}${i + 1}` : counts[b.key] || ''}
+                    <Feather name={b.icon} size={16} color={on ? colors.cream : open ? colors.ink : colors.inkSoft} />
+                    <Text style={[styles.rowText, on && styles.textOn]}>{b.title}</Text>
+                    <Text style={[styles.count, on && styles.textOn]}>
+                      {hovered && !open ? keysOf(`go-${key}`) : counts[key] || ''}
                     </Text>
                   </>
                 )}
               </Pressable>
-              {on && (
-                <Animated.View entering={FadeIn.duration(180)} style={styles.subs}>
-                  {b.key === 'money' && <MoneySubs />}
-                  {b.key === 'tasks' && <TaskSubs />}
-                  {b.key === 'bookmarks' && <BookmarkSubs />}
-                  {b.key === 'notes' && <NoteSubs />}
-                </Animated.View>
+              {/* Money's places are in its side column, with what each has left. */}
+              {open && key !== 'money' && (
+                <View style={[styles.subs, i === blocks.length - 1 && styles.subsLast]}>
+                  {key === 'tasks' && <TaskSubs />}
+                  {key === 'bookmarks' && <BookmarkSubs />}
+                  {key === 'notes' && <NoteSubs />}
+                </View>
               )}
             </View>
           );
@@ -150,22 +145,58 @@ export function Sidebar({
       <View style={styles.foot}>
         <Pressable
           onPress={openSettings}
-          style={({ hovered }: Hover) => [styles.row, hovered && !settings && styles.hover, settings && styles.rowOn]}
+          style={({ hovered }: Hover) => [styles.row, hovered && !settings && styles.hover, settings && styles.on]}
           accessibilityRole="button"
           aria-current={settings || undefined}
           accessibilityLabel="Settings"
         >
-          <Feather name="settings" size={17} color={settings ? colors.onHoney : ON_BARK.soft} />
-          <Text style={[styles.rowText, settings && styles.rowTextOn]}>Settings</Text>
-          <Text style={[styles.count, settings && styles.countOn]}>{`${MOD},`}</Text>
+          <Feather name="settings" size={16} color={settings ? colors.cream : colors.inkSoft} />
+          <Text style={[styles.rowText, settings && styles.textOn]}>Settings</Text>
+          <Text style={[styles.count, settings && styles.textOn]}>{keysOf('settings')}</Text>
         </Pressable>
       </View>
     </View>
   );
 }
 
-/** The number beside each block: what is waiting there. */
-function useCounts(): Record<string, number> {
+/** Takes a block to its first view. */
+function toRoot(block: BlockKey) {
+  const d = useDesk.getState();
+  d.setQuery(block, '');
+  // In Notes the selected note is the open one: it stays open.
+  if (block !== 'notes') d.select(block, null);
+  if (block === 'money') d.setPlaceId(null);
+  else if (block === 'notes') d.setNotesScope('all');
+  else if (block === 'bookmarks') useBookmarks.getState().setScope('all');
+  else {
+    d.setTasksView('day');
+    useTasks.getState().setSelectedDate(dateKey());
+  }
+}
+
+/** Whether one of the places inside a block is where you are. If not, the block's own row is. */
+function useChildIsCurrent(): Record<BlockKey, boolean> {
+  const day = useTasks((s) => s.selectedDate);
+  const view = useDesk((s) => s.tasksView);
+  const late = useOverdue();
+  const notesScope = useDesk((s) => s.notesScope);
+  const scope = useBookmarks((s) => s.scope);
+  return {
+    money: false,
+    tasks: view === 'overdue' ? late > 0 : day === addDays(dateKey(), 1),
+    bookmarks: scope !== 'all' && scope !== 'home',
+    notes: notesScope !== 'all',
+  };
+}
+
+const useOverdue = () => {
+  const tasks = useTasks((s) => s.tasks);
+  const today = dateKey();
+  return useMemo(() => tasks.filter((t) => !t.parentId && !t.done && t.date < today).length, [tasks, today]);
+};
+
+/** The number beside each closed block: what is waiting there. */
+function useCounts(): Record<BlockKey, number> {
   const expenses = useExpenses((s) => s.expenses);
   const tasks = useTasks((s) => s.tasks);
   const bookmarks = useBookmarks((s) => s.bookmarks);
@@ -181,47 +212,31 @@ function useCounts(): Record<string, number> {
   }, [expenses, tasks, bookmarks, notes]);
 }
 
-function MoneySubs() {
-  const places = useExpenses((s) => s.places);
-  return (
-    <>
-      <Sub icon="sliders" label="Budget and places" hint={`${MOD}B`} onPress={() => router.push('/budget')} />
-      {places.map((p) => (
-        <Sub key={p.id} icon="map-pin" label={p.name} onPress={() => router.push('/budget')} />
-      ))}
-    </>
-  );
-}
-
 function TaskSubs() {
   const tasks = useTasks((s) => s.tasks);
   const selected = useTasks((s) => s.selectedDate);
   const setSelected = useTasks((s) => s.setSelectedDate);
-  const today = dateKey();
-  const tomorrow = addDays(today, 1);
+  const view = useDesk((s) => s.tasksView);
+  const setView = useDesk((s) => s.setTasksView);
+  const { setQuery, select } = useDesk.getState();
+  const late = useOverdue();
+  const tomorrow = addDays(dateKey(), 1);
   const open = (day: string) => tasks.filter((t) => !t.parentId && !t.done && t.date === day).length;
-  const overdue = tasks.filter((t) => !t.parentId && !t.done && t.date < today);
-  // The day that has waited longest.
-  const oldest = overdue.reduce((min, t) => (t.date < min ? t.date : min), today);
+  // As with the page's own day buttons: a search would still be covering the day.
+  const leaveSearch = () => {
+    setQuery('tasks', '');
+    select('tasks', null);
+  };
+  const show = (day: string) => {
+    leaveSearch();
+    setView('day');
+    setSelected(day);
+  };
+  const onDay = view === 'day';
   return (
     <>
-      <Sub icon="sun" label="Today" count={open(today)} on={selected === today} onPress={() => setSelected(today)} />
-      <Sub
-        icon="sunrise"
-        label="Tomorrow"
-        count={open(tomorrow)}
-        on={selected === tomorrow}
-        onPress={() => setSelected(tomorrow)}
-      />
-      {overdue.length > 0 && (
-        <Sub
-          icon="alert-circle"
-          label="Overdue"
-          count={overdue.length}
-          on={selected < today}
-          onPress={() => setSelected(oldest)}
-        />
-      )}
+      <Sub icon="sunrise" label="Tomorrow" count={open(tomorrow)} on={onDay && selected === tomorrow} onPress={() => show(tomorrow)} />
+      {late > 0 && <Sub icon="alert-circle" label="Overdue" count={late} on={!onDay} onPress={() => (leaveSearch(), setView('overdue'))} />}
     </>
   );
 }
@@ -241,7 +256,6 @@ function BookmarkSubs() {
   });
 
   const system: { scope: BookmarkScope; icon: Icon; label: string; count: number }[] = [
-    { scope: 'all', icon: 'archive', label: 'All items', count: live.length },
     { scope: 'unsorted', icon: 'inbox', label: 'Unsorted', count: live.filter((b) => !b.collectionId).length },
     { scope: 'favorites', icon: 'star', label: 'Favorites', count: live.filter((b) => b.favorite).length },
     { scope: 'trash', icon: 'trash-2', label: 'Trash', count: bookmarks.length - live.length },
@@ -259,77 +273,78 @@ function BookmarkSubs() {
           onPress={() => setScope(s.scope)}
         />
       ))}
-      <View style={styles.subHead}>
-        <Text style={styles.subLabel}>Collections</Text>
-        <Pressable
-          onPress={() => router.push('/collection')}
-          style={({ hovered }: Hover) => [styles.tiny, hovered && styles.hover]}
-          accessibilityRole="button"
-          accessibilityLabel="New collection"
-        >
-          <Feather name="plus" size={14} color={ON_BARK.soft} />
-        </Pressable>
-      </View>
+      <SubHead label="Collections" add="New collection" onAdd={() => router.push('/collection')} />
       {visible.length === 0 && <Text style={styles.none}>None yet</Text>}
-      {visible.map(({ collection: c, depth }) => {
-        const folded = hasKids.has(c.id) && !openCollections.includes(c.id);
-        return (
-          <Sub
-            key={c.id}
-            icon={c.icon}
-            tint={c.color}
-            label={c.title}
-            count={counts.get(c.id) ?? 0}
-            on={key === c.id}
-            indent={depth}
-            onPress={() => setScope({ collectionId: c.id })}
-            onMenu={() => collectionMenu(c)}
-            lead={
-              hasKids.has(c.id) ? (
-                <Pressable
-                  onPress={() => toggleCollection(c.id)}
-                  hitSlop={4}
-                  accessibilityLabel={folded ? `Unfold ${c.title}` : `Fold ${c.title}`}
-                >
-                  <Feather name={folded ? 'chevron-right' : 'chevron-down'} size={13} color={ON_BARK.faint} />
-                </Pressable>
-              ) : undefined
-            }
-          />
-        );
-      })}
+      {visible.map(({ collection: c, depth }) => (
+        <Sub
+          key={c.id}
+          icon={c.icon}
+          tint={c.color}
+          label={c.title}
+          count={counts.get(c.id) ?? 0}
+          on={key === c.id}
+          indent={depth}
+          open={hasKids.has(c.id) ? openCollections.includes(c.id) : undefined}
+          onFold={() => toggleCollection(c.id)}
+          onPress={() => setScope({ collectionId: c.id })}
+          onMenu={(at) => collectionMenu(c, at)}
+        />
+      ))}
     </>
   );
 }
 
+/** The folder tree. A folder's row shows its notes in the list; its arrow folds it. */
 function NoteSubs() {
-  const notes = useNotes((s) => s.notes);
-  // The note that is open in the editor, if one is.
-  const pathname = usePathname();
-  const openId = pathname.startsWith('/note/') ? decodeURIComponent(pathname.slice(6)) : null;
-  const recent = useMemo(
-    () => [...notes].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt).slice(0, 6),
-    [notes],
-  );
-  if (recent.length === 0) return <Text style={styles.none}>No notes yet</Text>;
+  const { notes, folders, openFolders, toggleFolder } = useNotes();
+  const scope = useDesk((s) => s.notesScope);
+  const setScope = useDesk((s) => s.setNotesScope);
+  const { folderMenu } = useNoteActions();
+  const here = typeof scope === 'object' ? scope.folderId : scope;
+  const pinned = notes.filter((n) => n.pinned).length;
+
+  const inside = (parentId?: string) => folders.filter((f) => f.parentId === parentId).sort((a, b) => a.name.localeCompare(b.name));
+  const branch = (f: Folder, depth: number): ReactNode => {
+    const kids = inside(f.id);
+    const isOpen = openFolders.includes(f.id);
+    const ids = folderSubtree(folders, f.id);
+    return (
+      <View key={f.id} style={styles.branch}>
+        <Sub
+          icon={folderLook(f).icon}
+          tint={folderLook(f).color}
+          label={f.name}
+          count={notes.filter((n) => n.folderId && ids.has(n.folderId)).length}
+          indent={depth}
+          on={here === f.id}
+          open={kids.length ? isOpen : undefined}
+          onFold={() => toggleFolder(f.id)}
+          onPress={() => setScope({ folderId: f.id })}
+          onMenu={(at) => folderMenu(f, at)}
+        />
+        {isOpen && kids.map((k) => branch(k, depth + 1))}
+      </View>
+    );
+  };
+
   return (
     <>
-      {recent.map((n) => (
-        <Sub
-          key={n.id}
-          icon={n.pinned ? 'bookmark' : 'file-text'}
-          label={n.title || 'Untitled'}
-          on={n.id === openId}
-          onPress={() => {
-            if (n.id === openId) return;
-            // From one note to the next: swap, so Back still leads to the notes list.
-            const to = { pathname: '/note/[id]' as const, params: { id: n.id } };
-            if (openId) router.replace(to);
-            else router.push(to);
-          }}
-        />
-      ))}
+      {(pinned > 0 || here === 'pinned') && (
+        <Sub icon="bookmark" label="Pinned" count={pinned} on={here === 'pinned'} onPress={() => setScope('pinned')} />
+      )}
+      <SubHead label="Folders" add="New folder" onAdd={() => router.push('/folder')} />
+      {folders.length === 0 && <Text style={styles.none}>None yet</Text>}
+      {inside().map((f) => branch(f, 0))}
     </>
+  );
+}
+
+function SubHead({ label, add, onAdd }: { label: string; add?: string; onAdd?: () => void }) {
+  return (
+    <View style={styles.subHead}>
+      <Text style={styles.subLabel}>{label}</Text>
+      {add && onAdd && <DeskIconButton icon="plus" label={add} size={24} onPress={onAdd} />}
+    </View>
   );
 }
 
@@ -338,168 +353,103 @@ function Sub({
   tint,
   label,
   count,
-  hint,
-  on,
+  on = false,
   indent = 0,
-  lead,
+  open,
+  onFold,
   onPress,
   onMenu,
 }: {
-  icon: Icon;
+  icon?: Icon;
+  /** The icon sits on a tile of this colour. */
   tint?: string;
   label: string;
   count?: number;
-  hint?: string;
   on?: boolean;
   indent?: number;
-  lead?: ReactNode;
+  /** Set on rows that hold others: whether they show. */
+  open?: boolean;
+  onFold?: () => void;
   onPress: () => void;
-  onMenu?: () => void;
+  onMenu?: (at: Anchor) => void;
 }) {
+  // From a full page (settings, a note) a place leads home to it.
+  const go = () => atHome(onPress);
   return (
-    <Pressable
-      onPress={onPress}
-      style={({ hovered }: Hover) => [
-        styles.sub,
-        { paddingLeft: 10 + indent * 14 },
-        hovered && !on && styles.hover,
-        on && styles.subOn,
-      ]}
-      accessibilityRole="button"
-      aria-current={on || undefined}
-      accessibilityLabel={label}
-      {...(onMenu ? contextMenuProps(onMenu) : null)}
-    >
-      <View style={styles.lead}>{lead}</View>
-      {tint ? (
-        <View style={[styles.swatch, { backgroundColor: tint }]}>
-          <Feather name={icon} size={11} color="#FFF4DF" />
+    <View>
+      <Pressable
+        onPress={go}
+        style={({ hovered }: Hover) => [styles.sub, { paddingLeft: 24 + indent * 14 }, hovered && !on && styles.hover, on && styles.on]}
+        accessibilityRole="button"
+        aria-current={on || undefined}
+        aria-expanded={open}
+        accessibilityLabel={label}
+        {...(onMenu ? contextMenuProps(onMenu) : null)}
+      >
+        <View style={styles.mark}>
+          {icon && tint ? (
+            <View style={[styles.swatch, { backgroundColor: tint }, on && styles.swatchOn]}>
+              <Feather name={icon} size={11} color="#FFF4DF" />
+            </View>
+          ) : icon ? (
+            <Feather name={icon} size={14} color={on ? colors.cream : colors.inkSoft} />
+          ) : null}
         </View>
-      ) : (
-        <Feather name={icon} size={14.5} color={on ? ON_BARK.text : ON_BARK.soft} />
+        <Text style={[styles.subText, on && styles.subTextOn]} numberOfLines={1}>
+          {label}
+        </Text>
+        {count ? <Text style={[styles.subCount, on && styles.textOn]}>{count}</Text> : null}
+      </Pressable>
+      {open !== undefined && (
+        <Pressable
+          onPress={onFold}
+          style={({ hovered }: Hover) => [styles.fold, { left: 5 + indent * 14 }, hovered && !on && styles.hover]}
+          accessibilityRole="button"
+          accessibilityLabel={`${open ? 'Fold' : 'Unfold'} ${label}`}
+        >
+          <Feather name={open ? 'chevron-down' : 'chevron-right'} size={13} color={on ? colors.cream : colors.inkSoft} />
+        </Pressable>
       )}
-      <Text style={[styles.subText, on && styles.subTextOn]} numberOfLines={1}>
-        {label}
-      </Text>
-      {hint ? <Text style={styles.subCount}>{hint}</Text> : count ? <Text style={styles.subCount}>{count}</Text> : null}
-    </Pressable>
-  );
-}
-
-function IconButton({ icon, label, on, onPress }: { icon: Icon; label: string; on?: boolean; onPress: () => void }) {
-  return (
-    <Pressable
-      onPress={onPress}
-      style={({ hovered }: Hover) => [styles.iconBtn, hovered && !on && styles.hover, on && styles.railOn]}
-      accessibilityRole="button"
-      accessibilityLabel={label}
-    >
-      <Feather name={icon} size={17} color={on ? colors.onHoney : ON_BARK.soft} />
-    </Pressable>
+    </View>
   );
 }
 
 const styles = themed((colors) => StyleSheet.create({
-  root: { paddingBottom: 10 },
+  root: { paddingBottom: 10, backgroundColor: colors.chip, borderRightWidth: 1, borderRightColor: colors.line },
+  scroll: { flex: 1 },
   clear: { height: TOP_CLEAR },
-  clearRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', paddingRight: 8 },
-  hover: { backgroundColor: ON_BARK.hover },
+  clearRow: { flexDirection: 'row', alignItems: 'center', paddingLeft: LIGHTS_W - 4, paddingRight: 8 },
+  hover: { backgroundColor: desk.hover },
+  /** Where you are. One row in the sidebar has it. */
+  on: { backgroundColor: colors.forest },
+  textOn: { color: colors.cream },
 
-  brand: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 18, paddingBottom: 16 },
-  logo: { fontFamily: fonts.display, fontSize: 24, lineHeight: 26, color: ON_BARK.text },
-  date: { fontFamily: fonts.medium, fontSize: 12, color: ON_BARK.faint },
+  brand: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  logo: { fontFamily: fonts.display, fontSize: 17, lineHeight: 22, color: colors.ink },
+  nav: { paddingHorizontal: 10, paddingTop: 6, paddingBottom: 12, gap: 2 },
+  row: { height: 30, borderRadius: R.row, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 9 },
+  rowText: { ...deskType.rowStrong, flex: 1, color: colors.ink },
+  count: { ...deskType.head, fontVariant: ['tabular-nums'], color: colors.inkSoft },
 
-  add: {
-    marginHorizontal: 12,
-    height: 44,
-    borderRadius: 16,
-    borderCurve: 'continuous',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 14,
-    backgroundColor: colors.honey,
-  },
-  addHover: { backgroundColor: colors.honeyDeep },
-  addText: { flex: 1, fontFamily: fonts.displaySoft, fontSize: 15, color: colors.onHoney },
-  addKey: { fontFamily: fonts.semibold, fontSize: 12, color: colors.onHoney, opacity: 0.6 },
+  // Places inside the open block, under its row.
+  subs: { marginTop: 2, marginBottom: 10, gap: 1 },
+  subsLast: { marginBottom: 0 },
+  branch: { gap: 1 },
+  sub: { height: 28, borderRadius: R.row, flexDirection: 'row', alignItems: 'center', gap: 8, paddingRight: 9 },
+  mark: { width: 18, alignItems: 'center' },
+  swatch: { width: 18, height: 18, borderRadius: 5, alignItems: 'center', justifyContent: 'center' },
+  swatchOn: { boxShadow: `0 0 0 1px ${colors.cream}66` },
+  subText: { ...deskType.row, flex: 1, fontSize: 13, color: colors.ink },
+  subTextOn: { fontFamily: fonts.semibold, color: colors.cream },
+  subCount: { ...deskType.key, fontVariant: ['tabular-nums'], color: colors.inkSoft },
+  fold: { position: 'absolute', top: 5, width: 18, height: 18, borderRadius: 5, alignItems: 'center', justifyContent: 'center' },
+  subHead: { flexDirection: 'row', alignItems: 'center', height: 30, marginTop: 4, paddingLeft: 9, paddingRight: 4 },
+  subLabel: { ...deskType.head, flex: 1, color: colors.inkSoft },
+  none: { ...deskType.meta, color: colors.inkSoft, paddingLeft: 24, paddingVertical: 4 },
 
-  nav: { paddingHorizontal: 12, paddingTop: 20, paddingBottom: 12, gap: 2 },
-  label: {
-    fontFamily: fonts.semibold,
-    fontSize: 11,
-    letterSpacing: 0.8,
-    textTransform: 'uppercase',
-    color: ON_BARK.faint,
-    paddingHorizontal: 10,
-    paddingBottom: 6,
-  },
-  row: {
-    height: 38,
-    borderRadius: 12,
-    borderCurve: 'continuous',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 11,
-    paddingHorizontal: 10,
-  },
-  rowOn: { backgroundColor: ON_BARK.text },
-  rowText: { flex: 1, fontFamily: fonts.displaySoft, fontSize: 15, color: ON_BARK.soft },
-  rowTextOn: { color: colors.onHoney },
-  count: { fontFamily: fonts.semibold, fontSize: 12, color: ON_BARK.faint },
-  countOn: { color: colors.onHoney, opacity: 0.55 },
+  foot: { paddingHorizontal: 10 },
 
-  // Places inside the open block hang off a thin line under its row.
-  subs: {
-    marginLeft: 18,
-    marginTop: 4,
-    marginBottom: 8,
-    paddingLeft: 6,
-    borderLeftWidth: 1.5,
-    borderLeftColor: ON_BARK.fill,
-    gap: 1,
-  },
-  sub: {
-    height: 31,
-    borderRadius: 10,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingRight: 10,
-  },
-  subOn: { backgroundColor: ON_BARK.fill },
-  lead: { width: 13, alignItems: 'center' },
-  swatch: { width: 19, height: 19, borderRadius: 6, alignItems: 'center', justifyContent: 'center' },
-  subText: { flex: 1, fontFamily: fonts.medium, fontSize: 13.5, color: ON_BARK.soft },
-  subTextOn: { color: ON_BARK.text, fontFamily: fonts.semibold },
-  subCount: { fontFamily: fonts.medium, fontSize: 11.5, color: ON_BARK.faint },
-  subHead: { flexDirection: 'row', alignItems: 'center', paddingLeft: 10, paddingRight: 4, paddingTop: 10, height: 36 },
-  subLabel: {
-    flex: 1,
-    fontFamily: fonts.semibold,
-    fontSize: 10.5,
-    letterSpacing: 0.8,
-    textTransform: 'uppercase',
-    color: ON_BARK.faint,
-  },
-  tiny: { width: 24, height: 24, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
-  none: { fontFamily: fonts.medium, fontSize: 12.5, color: ON_BARK.faint, paddingLeft: 23, paddingVertical: 6 },
-
-  foot: { paddingHorizontal: 12 },
-  iconBtn: { width: 34, height: 34, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
-
-  railBody: { flex: 1, alignItems: 'center', gap: 6, paddingTop: 4 },
-  railAdd: {
-    width: 44,
-    height: 44,
-    borderRadius: 16,
-    borderCurve: 'continuous',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.honey,
-  },
-  railGap: { height: 12 },
-  railItem: { width: 44, height: 40, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
-  railOn: { backgroundColor: ON_BARK.text },
-  railFoot: { alignItems: 'center', gap: 2 },
+  railBody: { flex: 1, alignItems: 'center', gap: 4, paddingTop: 6 },
+  railItem: { width: 42, height: 36, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
+  railFoot: { alignItems: 'center', gap: 6 },
 }));

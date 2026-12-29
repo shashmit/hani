@@ -1,21 +1,21 @@
 import { Feather } from '@expo/vector-icons';
-import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
 import { useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
-import Animated, { FadeIn, FadeInDown, LinearTransition } from 'react-native-reanimated';
+import Animated, { FadeInDown, LinearTransition } from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
-
-import { DesktopPage } from '@/components/desktop/DesktopPage';
 
 import { BLOCKS } from '@/blocks';
 import { importFromFile } from '@/components/bookmarks/importFromFile';
 import { plural, SORTS, VIEWS } from '@/components/bookmarks/meta';
 import { Squirrel } from '@/components/mascot/Squirrel';
+import { ago, askTurnOffSync, DEVICE, SECTIONS, SYNC_WORD, type SectionKey } from '@/components/settings/shared';
+import { SettingsDesk } from '@/components/settings/SettingsDesk';
 import { type IconName } from '@/components/ui/BottomDrawer';
 import { ask } from '@/lib/ask';
 import { exportBackup, importBackup } from '@/lib/backupActions';
 import { CURRENCIES, dateKey, formatMoney } from '@/lib/format';
+import { haptics } from '@/lib/haptics';
 import { useIsDesktop } from '@/lib/useDesktop';
 import { isLive, useBookmarks } from '@/store/bookmarks';
 import { useExpenses } from '@/store/expenses';
@@ -23,21 +23,11 @@ import { orderBlocks, useLayout } from '@/store/layout';
 import { useNotes } from '@/store/notes';
 import { usePrefs, type ThemePref } from '@/store/prefs';
 import { useTasks } from '@/store/tasks';
-import { colors, fonts, isDark, themed, THEMES as COLOR_THEMES, themeNamed, type Palette } from '@/theme';
+import { restoreStash, syncNow, useSync } from '@/sync';
+import { colors, fonts, isDark, themed, THEMES as COLOR_THEMES, themeNamed, touch, type Palette } from '@/theme';
 
-const tick = () => Haptics.selectionAsync().catch(() => {});
-const success = () => Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-
-type SectionKey = 'general' | 'money' | 'tasks' | 'bookmarks' | 'notes';
-
-/** `blurb` is the line under a section's title on desktop, where each section is its own pane. */
-const SECTIONS: { key: SectionKey; title: string; blurb: string; icon: IconName; color: string }[] = [
-  { key: 'general', title: 'General', blurb: 'Colors, the order of your blocks, and backups', icon: 'sliders', get color() { return colors.forest; } },
-  { key: 'money', title: 'Money', blurb: 'Currency, budget and places', icon: 'credit-card', color: '#E08A32' },
-  { key: 'tasks', title: 'Tasks', blurb: 'Tidy up what is left over and what is done', icon: 'check-circle', color: '#5E9A4E' },
-  { key: 'bookmarks', title: 'Bookmarks', blurb: 'Import links, choose how they show, empty the Trash', icon: 'bookmark', color: '#3F7C9E' },
-  { key: 'notes', title: 'Notes', blurb: 'Folders in the notes tree', icon: 'edit-3', color: '#E9A52C' },
-];
+const tick = haptics.tick;
+const success = haptics.confirm;
 
 const THEMES: { value: ThemePref; label: string }[] = [
   { value: 'system', label: 'Auto' },
@@ -49,20 +39,39 @@ const THEMES: { value: ThemePref; label: string }[] = [
  * Settings, opened by tapping Hazel on the dock. A strip of section tabs follows your
  * scroll (and jumps when tapped); each section opens with its own numbers, then its
  * options. Things you navigate to carry an arrow; things that act carry a button.
- *
- * On desktop it is laid out like a preferences window instead: the sections listed down
- * the left, and one section at a time beside them.
+ * (The desktop has its own: SettingsDesk.)
  */
 const onWeb = Platform.OS === 'web';
 
 export default function Settings() {
-  const desktop = useIsDesktop();
+  return useIsDesktop() ? <SettingsDesk /> : <SettingsPhone />;
+}
+
+function MoveButton({ icon, label, disabled, onPress }: { icon: IconName; label: string; disabled: boolean; onPress: () => void }) {
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={disabled}
+      style={({ pressed }) => [styles.arrowArea, (disabled || pressed) && styles.arrowOff]}
+      accessibilityRole="button"
+      accessibilityState={{ disabled }}
+      accessibilityLabel={label}
+    >
+      <View style={styles.arrow}>
+        <Feather name={icon} size={15} color={colors.ink} />
+      </View>
+    </Pressable>
+  );
+}
+
+function SettingsPhone() {
   const { theme, setTheme, palette, setPalette } = usePrefs();
   const { order, setOrder } = useLayout();
   const { currency, setCurrency, monthlyBudget, places, expenses } = useExpenses();
   const { tasks, bringOverdueTo, removeTask } = useTasks();
   const { bookmarks, collections, view, sort, setView, setSort, emptyTrash } = useBookmarks();
-  const { notes, folders, openFolders, toggleFolder } = useNotes();
+  const { notes, folders } = useNotes();
+  const sync = useSync();
 
   const scroller = useRef<ComponentRef<typeof ScrollView>>(null);
   const tabs = useRef<ComponentRef<typeof ScrollView>>(null);
@@ -103,24 +112,6 @@ export default function Settings() {
 
   const section = (key: SectionKey, i: number, stats: ReactNode, children: ReactNode) => {
     const s = SECTIONS.find((x) => x.key === key)!;
-    if (desktop) {
-      if (key !== active) return null;
-      return (
-        <Animated.View key={key} entering={FadeIn.duration(160)} style={styles.pane}>
-          <View style={styles.paneHead}>
-            <View style={[styles.paneBadge, { backgroundColor: s.color }]}>
-              <Feather name={s.icon} size={20} color="#FFF4DF" />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.paneTitle}>{s.title}</Text>
-              <Text style={styles.subtitle}>{s.blurb}</Text>
-            </View>
-          </View>
-          {stats ? <View style={[styles.stats, styles.paneStats, { backgroundColor: tint(s.color) }]}>{stats}</View> : null}
-          <View style={styles.card}>{children}</View>
-        </Animated.View>
-      );
-    }
     return (
       <Animated.View
         entering={FadeInDown.delay(60 + i * 70).springify().damping(18)}
@@ -155,7 +146,7 @@ export default function Settings() {
                 {COLOR_THEMES.map((t) => (
                   <ThemeTile
                     key={t.key}
-                    style={desktop ? styles.paletteTileWide : styles.paletteTile}
+                    style={styles.paletteTile}
                     looks={[isDark() ? t.dark : t.light]}
                     label={t.name}
                     on={themeNamed(palette).key === t.key}
@@ -165,22 +156,17 @@ export default function Settings() {
               </View>
             </Group>
             <Line />
-            {/* The desktop app is light only for now, so it has no light or dark to choose. */}
-            {!onWeb && (
-              <>
-                <Group label="Light or dark" help="Auto follows your phone's setting.">
-                  <View style={styles.themes}>
-                    {THEMES.map((t) => {
-                      const now = themeNamed(palette);
-                      const looks = t.value === 'system' ? [now.light, now.dark] : [t.value === 'dark' ? now.dark : now.light];
-                      return <ThemeTile key={t.value} style={styles.modeTile} looks={looks} label={t.label} on={theme === t.value} onPress={() => setTheme(t.value)} />;
-                    })}
-                  </View>
-                </Group>
-                <Line />
-              </>
-            )}
-            <Group label="Order of blocks" help={onWeb ? 'The order they take in the sidebar.' : 'The order you pull through with the dock.'}>
+            <Group label="Light or dark" help={`Auto follows your ${DEVICE}'s setting.`}>
+              <View style={styles.themes}>
+                {THEMES.map((t) => {
+                  const now = themeNamed(palette);
+                  const looks = t.value === 'system' ? [now.light, now.dark] : [t.value === 'dark' ? now.dark : now.light];
+                  return <ThemeTile key={t.value} style={styles.modeTile} looks={looks} label={t.label} on={theme === t.value} onPress={() => setTheme(t.value)} />;
+                })}
+              </View>
+            </Group>
+            <Line />
+            <Group label="Order of blocks" help={onWeb ? 'The order they take in the sidebar.' : 'The order of the tabs at the bottom.'}>
               <View style={styles.orderList}>
                 {blocks.map((b, i) => (
                   <Animated.View key={b.key} layout={LinearTransition.springify().damping(18)} style={styles.orderRow}>
@@ -189,24 +175,8 @@ export default function Settings() {
                     </View>
                     <Feather name={b.icon} size={16} color={colors.inkSoft} />
                     <Text style={styles.orderName}>{b.title}</Text>
-                    <Pressable
-                      onPress={() => move(i, -1)}
-                      disabled={i === 0}
-                      style={[styles.arrow, i === 0 && styles.arrowOff]}
-                      hitSlop={4}
-                      accessibilityLabel={`Move ${b.title} up`}
-                    >
-                      <Feather name="arrow-up" size={15} color={colors.ink} />
-                    </Pressable>
-                    <Pressable
-                      onPress={() => move(i, 1)}
-                      disabled={i === blocks.length - 1}
-                      style={[styles.arrow, i === blocks.length - 1 && styles.arrowOff]}
-                      hitSlop={4}
-                      accessibilityLabel={`Move ${b.title} down`}
-                    >
-                      <Feather name="arrow-down" size={15} color={colors.ink} />
-                    </Pressable>
+                    <MoveButton icon="arrow-up" label={`Move ${b.title} up`} disabled={i === 0} onPress={() => move(i, -1)} />
+                    <MoveButton icon="arrow-down" label={`Move ${b.title} down`} disabled={i === blocks.length - 1} onPress={() => move(i, 1)} />
                   </Animated.View>
                 ))}
               </View>
@@ -242,8 +212,83 @@ export default function Settings() {
         )}
 
         {section(
-          'money',
+          'sync',
           1,
+          sync.on ? (
+            <>
+              <Stat value={SYNC_WORD[sync.status]} label="status" />
+              <Stat value={ago(sync.lastSyncAt)} label="last synced" />
+              <Stat value={String(sync.waiting)} label="waiting to send" />
+            </>
+          ) : null,
+          sync.on ? (
+            <>
+              {sync.problem ? (
+                <View style={styles.notice}>
+                  <Feather name={sync.status === 'waiting' ? 'wifi-off' : 'alert-triangle'} size={15} color={colors.danger} />
+                  <Text style={styles.noticeText}>{sync.problem}</Text>
+                </View>
+              ) : null}
+              <Row
+                icon="refresh-cw"
+                label="Sync now"
+                meta={`Sealed on this ${DEVICE}, then sent to ${sync.server.replace(/^https?:\/\//, '')}`}
+                action={sync.status === 'syncing' ? 'Syncing…' : 'Sync'}
+                disabled={sync.status === 'syncing' || sync.problemKind === 'key'}
+                onPress={syncNow}
+              />
+              {sync.problemKind === 'missing' && (
+                <>
+                  <Line />
+                  <Row
+                    icon="upload-cloud"
+                    label="Put the stash back"
+                    meta={`The server has no copy any more. Send what is on this ${DEVICE} up again.`}
+                    action="Send"
+                    onPress={() => {
+                      restoreStash()
+                        .then(success)
+                        .catch((e) => ask("Couldn't send the stash", e instanceof Error ? e.message : 'Try again in a moment.', [{ text: 'OK', style: 'cancel' }]));
+                    }}
+                  />
+                </>
+              )}
+              <Line />
+              <Row
+                icon="key"
+                label="Stash key"
+                meta="Add another device with it. Keep it in your password manager."
+                action="Show"
+                disabled={sync.problemKind === 'key'}
+                onPress={() => router.push({ pathname: '/sync', params: { mode: 'key' } })}
+              />
+              <Line />
+              <Row icon="power" label="Turn off sync" meta={`Everything stays on this ${DEVICE}`} action="Turn off" danger onPress={askTurnOffSync} />
+            </>
+          ) : (
+            <>
+              <Row
+                icon="refresh-cw"
+                label="Sync between devices"
+                meta={`Sealed on this ${DEVICE} with a key only you hold. No account.`}
+                action="Turn on"
+                onPress={() => router.push('/sync')}
+              />
+              <Line />
+              <Row
+                icon="link"
+                label="Join your stash"
+                meta="Already syncing on another device? Enter its stash key."
+                action="Enter key"
+                onPress={() => router.push({ pathname: '/sync', params: { mode: 'join' } })}
+              />
+            </>
+          ),
+        )}
+
+        {section(
+          'money',
+          2,
           <>
             <Stat value={formatMoney(monthlyBudget, currency)} label="a month" />
             <Stat value={String(places.length)} label={places.length === 1 ? 'place' : 'places'} />
@@ -279,7 +324,7 @@ export default function Settings() {
 
         {section(
           'tasks',
-          2,
+          3,
           <>
             <Stat value={String(open)} label="open" />
             <Stat value={String(finished.length)} label="done" />
@@ -324,7 +369,7 @@ export default function Settings() {
 
         {section(
           'bookmarks',
-          3,
+          4,
           <>
             <Stat value={String(live.length)} label={live.length === 1 ? 'link' : 'links'} />
             <Stat value={String(collections.length)} label={collections.length === 1 ? 'collection' : 'collections'} />
@@ -393,62 +438,16 @@ export default function Settings() {
 
         {section(
           'notes',
-          4,
+          5,
           <>
             <Stat value={String(notes.length)} label={notes.length === 1 ? 'note' : 'notes'} />
             <Stat value={String(folders.length)} label={folders.length === 1 ? 'folder' : 'folders'} />
             <Stat value={String(notes.filter((n) => n.pinned).length)} label="pinned" />
           </>,
-          <Row
-            icon="minimize-2"
-            label="Folders"
-            meta={openFolders.length ? `${plural(openFolders.length, 'folder')} open` : 'All folded'}
-            action="Fold all"
-            disabled={openFolders.length === 0}
-            onPress={() => openFolders.forEach((id) => toggleFolder(id, false))}
-          />,
+          null,
         )}
     </>
   );
-
-  if (desktop) {
-    return (
-      <DesktopPage settings title="Settings" note={SECTIONS.find((x) => x.key === active)!.title} maxWidth={1040}>
-        <View style={styles.desk}>
-          <View style={styles.deskNav}>
-            <Text style={styles.title}>Settings</Text>
-            <Text style={styles.subtitle}>Everything stays on this computer</Text>
-            <View style={styles.deskList} accessibilityRole="tablist">
-              {SECTIONS.map((s) => {
-                const on = active === s.key;
-                return (
-                  <Pressable
-                    key={s.key}
-                    onPress={() => setActive(s.key)}
-                    style={({ hovered }: { hovered?: boolean }) => [styles.deskRow, hovered && !on && styles.deskRowHover, on && styles.deskRowOn]}
-                    accessibilityRole="tab"
-                    accessibilityState={{ selected: on }}
-                  >
-                    <View style={[styles.sectionBadge, { backgroundColor: s.color }]}>
-                      <Feather name={s.icon} size={14} color="#FFF4DF" />
-                    </View>
-                    <Text style={[styles.deskRowText, on && styles.deskRowTextOn]}>{s.title}</Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-            <View style={styles.deskFoot}>
-              <Squirrel size={58} acorn hopSignal={active} />
-              <Text style={styles.deskFootText}>{'No account, no cloud.\nMade with acorns.'}</Text>
-            </View>
-          </View>
-          <ScrollView key={active} style={{ flex: 1 }} contentContainerStyle={styles.deskContent} showsVerticalScrollIndicator={false}>
-            {sections}
-          </ScrollView>
-        </View>
-      </DesktopPage>
-    );
-  }
 
   return (
     <SafeAreaView style={styles.root} edges={['top', 'bottom']}>
@@ -460,7 +459,7 @@ export default function Settings() {
         )}
         <View style={{ flex: 1 }}>
           <Text style={styles.title}>Settings</Text>
-          <Text style={styles.subtitle}>Everything stays on this {onWeb ? 'computer' : 'phone'}</Text>
+          <Text style={styles.subtitle}>{sync.on ? 'Synced, sealed with your key' : `Everything stays on this ${DEVICE}`}</Text>
         </View>
         <Squirrel size={54} acorn hopSignal={active} />
       </View>
@@ -498,7 +497,7 @@ export default function Settings() {
       >
         {sections}
 
-        <Text style={styles.footer}>No account, no cloud. Made with acorns.</Text>
+        <Text style={styles.footer}>{sync.on ? 'No account. Only you hold the key.' : 'No account, no cloud.'} Made with acorns.</Text>
       </ScrollView>
     </SafeAreaView>
   );
@@ -631,7 +630,7 @@ function Row({
       ) : (
         <>
           {value ? <Text style={styles.rowValue}>{value}</Text> : null}
-          <Feather name="chevron-right" size={17} color={colors.faint} />
+          <Feather name="chevron-right" size={17} color={colors.muted} />
         </>
       )}
     </Pressable>
@@ -650,7 +649,7 @@ const styles = themed((colors) =>
       alignItems: 'center',
       justifyContent: 'center',
     },
-    title: { fontFamily: fonts.display, fontSize: 28, lineHeight: 32, color: colors.ink },
+    title: { fontFamily: fonts.bold, letterSpacing: -0.6, fontSize: 28, lineHeight: 32, color: colors.ink },
     subtitle: { fontFamily: fonts.medium, fontSize: 13, color: colors.muted },
 
     tabs: { flexGrow: 0, flexShrink: 0, height: 48, marginTop: 10 },
@@ -670,25 +669,36 @@ const styles = themed((colors) =>
     section: { gap: 10 },
     sectionHead: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 4 },
     sectionBadge: { width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
-    sectionTitle: { fontFamily: fonts.display, fontSize: 21, color: colors.ink },
+    sectionTitle: { fontFamily: fonts.bold, letterSpacing: -0.6, fontSize: 21, color: colors.ink },
     card: { backgroundColor: colors.surface, borderRadius: 30, borderCurve: 'continuous', padding: 8 },
 
     stats: { flexDirection: 'row', borderRadius: 22, borderCurve: 'continuous', paddingVertical: 14, marginBottom: 4 },
     stat: { flex: 1, alignItems: 'center', paddingHorizontal: 6 },
-    statValue: { fontFamily: fonts.display, fontSize: 22, lineHeight: 26, color: colors.ink },
+    statValue: { fontFamily: fonts.bold, letterSpacing: -0.6, fontSize: 22, lineHeight: 26, color: colors.ink },
     statLabel: { fontFamily: fonts.medium, fontSize: 12, color: colors.muted, marginTop: 1 },
 
     group: { paddingHorizontal: 8, paddingTop: 12, paddingBottom: 12, gap: 10 },
     label: { fontFamily: fonts.semibold, fontSize: 13, color: colors.muted, letterSpacing: 0.2 },
     help: { fontFamily: fonts.medium, fontSize: 12.5, lineHeight: 17, color: colors.muted },
     line: { height: 1, backgroundColor: colors.line, opacity: 0.7, marginLeft: 56, marginRight: 8 },
+    notice: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      gap: 10,
+      backgroundColor: colors.dangerSoft,
+      borderRadius: 20,
+      borderCurve: 'continuous',
+      paddingHorizontal: 14,
+      paddingVertical: 12,
+      marginBottom: 4,
+    },
+    noticeText: { flex: 1, fontFamily: fonts.medium, fontSize: 13.5, lineHeight: 19, color: colors.ink },
 
     themes: { flexDirection: 'row', gap: 8 },
     palettes: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
     modeTile: { flex: 1 },
-    // Three to a row on a phone, all six in one row on desktop.
+    // Three to a row.
     paletteTile: { flexBasis: '30%', flexGrow: 1 },
-    paletteTileWide: { flexBasis: '14%', flexGrow: 1 },
     themeTile: { borderRadius: 20, borderCurve: 'continuous', backgroundColor: colors.chip, padding: 6, gap: 6 },
     themeTileOn: { backgroundColor: colors.forest },
     preview: { height: 62, borderRadius: 15, overflow: 'hidden', flexDirection: 'row' },
@@ -722,10 +732,10 @@ const styles = themed((colors) =>
       flexDirection: 'row',
       alignItems: 'center',
       gap: 10,
-      height: 48,
-      paddingLeft: 8,
-      paddingRight: 6,
-      borderRadius: 24,
+      minHeight: touch.row,
+      paddingLeft: 10,
+      paddingRight: 2,
+      borderRadius: 26,
       backgroundColor: colors.bg,
     },
     orderNum: {
@@ -738,6 +748,8 @@ const styles = themed((colors) =>
     },
     orderNumText: { fontFamily: fonts.semibold, fontSize: 12, color: colors.inkSoft },
     orderName: { flex: 1, fontFamily: fonts.semibold, fontSize: 15, color: colors.ink },
+    // The whole 48 can be pressed; what is drawn in it stays small.
+    arrowArea: { width: touch.min, height: touch.min, alignItems: 'center', justifyContent: 'center' },
     arrow: {
       width: 36,
       height: 36,
@@ -766,33 +778,7 @@ const styles = themed((colors) =>
     actionOff: { backgroundColor: colors.chip },
     actionText: { fontFamily: fonts.semibold, fontSize: 13.5, color: colors.onHoney },
     actionTextDanger: { color: colors.danger },
-    actionTextOff: { color: colors.faint },
-
-    // Desktop: sections down the left, one pane beside them.
-    desk: { flex: 1, flexDirection: 'row', gap: 44, paddingTop: 18 },
-    deskNav: { width: 216, paddingBottom: 14 },
-    deskList: { gap: 3, marginTop: 22, flex: 1 },
-    deskRow: {
-      height: 44,
-      borderRadius: 15,
-      borderCurve: 'continuous',
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 11,
-      paddingHorizontal: 8,
-    },
-    deskRowHover: { backgroundColor: colors.chip },
-    deskRowOn: { backgroundColor: colors.surface },
-    deskRowText: { fontFamily: fonts.semibold, fontSize: 15, color: colors.inkSoft },
-    deskRowTextOn: { color: colors.ink },
-    deskFoot: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-    deskFootText: { flex: 1, fontFamily: fonts.medium, fontSize: 12, lineHeight: 17, color: colors.muted },
-    deskContent: { paddingBottom: 40, maxWidth: 720, width: '100%' },
-    pane: { gap: 14 },
-    paneHead: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 4, minHeight: 64 },
-    paneBadge: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
-    paneTitle: { fontFamily: fonts.display, fontSize: 28, lineHeight: 32, color: colors.ink },
-    paneStats: { marginBottom: 0, paddingVertical: 18, borderRadius: 26 },
+    actionTextOff: { color: colors.muted },
 
     footer: { fontFamily: fonts.medium, fontSize: 12.5, color: colors.muted, textAlign: 'center' },
   }),

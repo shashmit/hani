@@ -1,14 +1,14 @@
 import { Feather } from '@expo/vector-icons';
-import * as Haptics from 'expo-haptics';
 import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, { FadeIn } from 'react-native-reanimated';
 
+import { haptics } from '@/lib/haptics';
 import type { Expense } from '@/store/expenses';
 import { colors, fonts, themed } from '@/theme';
 
 const WEEKDAYS = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
-const tick = () => Haptics.selectionAsync().catch(() => {});
+const tick = haptics.tick;
 
 /** 1234 → "1.2k", 62.3 → "62". Small enough to sit under a day number. */
 function compact(n: number) {
@@ -280,7 +280,7 @@ const styles = themed((colors) =>
   StyleSheet.create({
     root: { gap: 8 },
     head: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 4 },
-    title: { fontFamily: fonts.display, fontSize: 21, color: colors.ink },
+    title: { fontFamily: fonts.bold, letterSpacing: -0.6, fontSize: 21, color: colors.ink },
     switcher: { flexDirection: 'row', alignItems: 'center', gap: 6 },
     nav: {
       width: 34,
@@ -295,13 +295,13 @@ const styles = themed((colors) =>
 
     card: { backgroundColor: colors.surface, borderRadius: 30, borderCurve: 'continuous', padding: 14, gap: 12 },
     plan: { flexDirection: 'row', alignItems: 'baseline', flexWrap: 'wrap', columnGap: 8 },
-    planValue: { fontFamily: fonts.display, fontSize: 30, lineHeight: 36, color: colors.ink },
+    planValue: { fontFamily: fonts.bold, letterSpacing: -0.6, fontSize: 30, lineHeight: 36, color: colors.ink },
     planText: { flexShrink: 1, fontFamily: fonts.medium, fontSize: 13.5, lineHeight: 19, color: colors.inkSoft },
 
     stats: { flexDirection: 'row', backgroundColor: colors.bg, borderRadius: 20, paddingVertical: 10 },
     stat: { flex: 1, alignItems: 'center', paddingHorizontal: 6 },
-    statValue: { fontFamily: fonts.displaySoft, fontSize: 16, color: colors.ink },
-    statLabel: { fontFamily: fonts.medium, fontSize: 11.5, color: colors.muted, marginTop: 1 },
+    statValue: { fontFamily: fonts.semibold, fontSize: 16, color: colors.ink },
+    statLabel: { fontFamily: fonts.medium, fontSize: 12, color: colors.muted, marginTop: 1 },
 
     toggle: {
       flexDirection: 'row',
@@ -315,7 +315,7 @@ const styles = themed((colors) =>
     toggleText: { fontFamily: fonts.semibold, fontSize: 14, color: colors.ink },
     calendar: { gap: 12 },
     week: { flexDirection: 'row', marginBottom: -6 },
-    weekday: { flex: 1, textAlign: 'center', fontFamily: fonts.semibold, fontSize: 11.5, color: colors.faint },
+    weekday: { flex: 1, textAlign: 'center', fontFamily: fonts.semibold, fontSize: 12, color: colors.muted },
     grid: { flexDirection: 'row', flexWrap: 'wrap' },
     cell: { width: `${100 / 7}%`, padding: 2 },
     day: { height: 44, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
@@ -342,6 +342,6 @@ const styles = themed((colors) =>
     legend: { flexDirection: 'row', flexWrap: 'wrap', gap: 12, paddingHorizontal: 4 },
     legendItem: { flexDirection: 'row', alignItems: 'center', gap: 5 },
     legendDot: { width: 10, height: 10, borderRadius: 5 },
-    legendText: { fontFamily: fonts.medium, fontSize: 11.5, color: colors.muted },
+    legendText: { fontFamily: fonts.medium, fontSize: 12, color: colors.muted },
   }),
 );

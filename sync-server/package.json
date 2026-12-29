@@ -1,0 +1,16 @@
+{
+  "name": "hani-sync-server",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler d1 migrations apply hani-sync --local && wrangler dev --port 8787",
+    "deploy": "wrangler deploy",
+    "migrate": "wrangler d1 migrations apply hani-sync --remote",
+    "types": "wrangler types",
+    "typecheck": "wrangler types && tsc --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "~6.0.3",
+    "wrangler": "^4"
+  }
+}

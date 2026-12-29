@@ -1,5 +1,14 @@
 import type { IconName } from '@/components/ui/BottomDrawer';
-import type { BookmarkScope, BookmarkSort, BookmarkType, BookmarkView, Collection } from '@/store/bookmarks';
+import {
+  collectionSubtree,
+  isLive,
+  type Bookmark,
+  type BookmarkScope,
+  type BookmarkSort,
+  type BookmarkType,
+  type BookmarkView,
+  type Collection,
+} from '@/store/bookmarks';
 import { colors } from '@/theme';
 
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -48,4 +57,43 @@ export function scopeLook(scope: BookmarkScope, collections: Collection[]) {
   return c
     ? { name: c.title, icon: c.icon as IconName, color: c.color }
     : { name: SYSTEM.all.name, icon: SYSTEM.all.icon, color: SYSTEM.all.color };
+}
+
+/** The links a place shows, before search and filters. A collection counts those nested inside it. */
+export function linksIn(scope: BookmarkScope, bookmarks: Bookmark[], collections: Collection[]) {
+  if (scope === 'trash') return bookmarks.filter((b) => !isLive(b));
+  const live = bookmarks.filter(isLive);
+  if (scope === 'all' || scope === 'home') return live;
+  if (scope === 'unsorted') return live.filter((b) => !b.collectionId);
+  if (scope === 'favorites') return live.filter((b) => b.favorite);
+  const ids = collectionSubtree(collections, scope.collectionId);
+  return live.filter((b) => b.collectionId && ids.has(b.collectionId));
+}
+
+/** `q` is trimmed and in lower case. */
+export const linkMatches = (b: Bookmark, q: string) =>
+  [b.title, b.excerpt, b.url, b.note, ...b.tags].some((s) => s.toLowerCase().includes(q));
+
+/** Order of links per sort. Trash has its own: last deleted first. */
+export const LINK_ORDER: Record<BookmarkSort | 'trash', (a: Bookmark, b: Bookmark) => number> = {
+  new: (a, b) => b.createdAt - a.createdAt,
+  old: (a, b) => a.createdAt - b.createdAt,
+  title: (a, b) => a.title.localeCompare(b.title),
+  site: (a, b) => a.domain.localeCompare(b.domain) || b.createdAt - a.createdAt,
+  trash: (a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0),
+};
+
+/** A day for a narrow column: "Today", "Yesterday", "Nov 17", or "Nov 17, 2025". */
+export function shortDay(ts: number, now = Date.now()) {
+  const d = new Date(ts);
+  const n = new Date(now);
+  const startOf = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const days = Math.round((startOf(n) - startOf(d)) / 86_400_000);
+  if (days === 0) return 'Today';
+  if (days === 1) return 'Yesterday';
+  return d.toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    ...(d.getFullYear() !== n.getFullYear() ? { year: 'numeric' } : {}),
+  });
 }

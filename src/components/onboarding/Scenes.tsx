@@ -305,7 +305,7 @@ export function StashScene({ active }: { active: boolean }) {
   );
 }
 
-/** Focus: one block on screen; a finger pulls the dock and the next block follows. */
+/** The fixed dock switches between two sections. */
 export function FocusScene({ active }: { active: boolean }) {
   const reduce = useReducedMotion();
   const y = useSharedValue(0);
@@ -325,46 +325,30 @@ export function FocusScene({ active }: { active: boolean }) {
     );
   }, [active, reduce, y]);
 
-  const H = 210;
-  const TRAVEL = H - 48;
-  const sheets = useAnimatedStyle(() => ({ transform: [{ translateY: -y.get() * H }] }));
-  const dock = useAnimatedStyle(() => ({ transform: [{ translateY: -y.get() * TRAVEL }] }));
-  const finger = useAnimatedStyle(() => ({
-    opacity: interpolate(y.get(), [0, 0.08, 0.92, 1], [0, 0.75, 0.75, 0]),
-    transform: [{ translateY: -y.get() * TRAVEL }, { scale: interpolate(y.get(), [0, 0.08, 0.92, 1], [1.4, 1, 1, 1.4]) }],
-  }));
-  const down = useAnimatedStyle(() => ({ opacity: 1 - y.get() }));
-  const up = useAnimatedStyle(() => ({ opacity: y.get() }));
+  const highlight = useAnimatedStyle(() => ({ transform: [{ translateX: y.get() * 58 }] }));
+  const tasks = useAnimatedStyle(() => ({ opacity: y.get() < 0.5 ? 0 : 1 }));
 
   return (
     <View style={styles.scene}>
-      <View style={[styles.phone, { height: H }]}>
-        <Animated.View style={sheets}>
-          <View style={[styles.mini, { height: H, backgroundColor: colors.ground }]}>
+      <View style={[styles.phone, { height: 210 }]}>
+          <View style={[styles.mini, { height: 210, backgroundColor: colors.ground }]}>
             <View style={[styles.miniHero, { backgroundColor: colors.forest }]}>
               <Text style={styles.miniHeroText}>₹1,050</Text>
             </View>
             <View style={styles.miniLine} />
             <View style={[styles.miniLine, { width: '60%' }]} />
           </View>
-          <View style={[styles.mini, { height: H, backgroundColor: colors.groundTasks, paddingTop: 48 }]}>
+          <Animated.View style={[StyleSheet.absoluteFill, styles.mini, { backgroundColor: colors.ground }, tasks]}>
             <Text style={styles.miniTitle}>3 tasks left</Text>
             <View style={styles.miniLine} />
             <View style={[styles.miniLine, { width: '70%' }]} />
             <View style={[styles.miniLine, { width: '50%' }]} />
-          </View>
-        </Animated.View>
-        <Animated.View style={[styles.miniDock, dock]}>
-          <Animated.View style={[styles.miniDockRow, down]}>
-            <Text style={styles.miniDockText}>Tasks</Text>
-            <Feather name="chevron-up" size={12} color={colors.cream} />
           </Animated.View>
-          <Animated.View style={[styles.miniDockRow, styles.abs, up]}>
-            <Text style={styles.miniDockText}>Money</Text>
-            <Feather name="chevron-down" size={12} color={colors.cream} />
-          </Animated.View>
-        </Animated.View>
-        <Animated.View style={[styles.finger, finger]} />
+        <View style={styles.miniDock}>
+          <Animated.View style={[styles.miniThumb, highlight]} />
+          <Text style={styles.miniDockText}>Money</Text>
+          <Text style={styles.miniDockText}>Tasks</Text>
+        </View>
       </View>
     </View>
   );
@@ -507,25 +491,16 @@ const styles = themed((colors) =>
       position: 'absolute',
       bottom: 10,
       alignSelf: 'center',
-      width: 86,
-      height: 28,
-      borderRadius: 14,
-      backgroundColor: '#2A1D14',
+      width: 124,
+      height: 32,
+      borderRadius: 16,
+      paddingHorizontal: 4,
+      flexDirection: 'row',
       alignItems: 'center',
-      justifyContent: 'center',
+      backgroundColor: colors.backdrop,
     },
-    miniDockRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-    miniDockText: { fontFamily: fonts.displaySoft, fontSize: 12.5, color: colors.cream },
-    finger: {
-      position: 'absolute',
-      bottom: 6,
-      alignSelf: 'center',
-      marginLeft: 30,
-      width: 30,
-      height: 30,
-      borderRadius: 15,
-      backgroundColor: colors.honey,
-    },
+    miniThumb: { position: 'absolute', left: 4, width: 58, height: 24, borderRadius: 12, backgroundColor: colors.forest },
+    miniDockText: { width: 58, textAlign: 'center', fontFamily: fonts.displaySoft, fontSize: 12, color: colors.cream },
 
     ring: { position: 'absolute' },
   }),

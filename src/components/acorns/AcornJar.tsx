@@ -45,7 +45,7 @@ export function AcornJar({ ratio }: { /** Share of the budget left, 0..1. */ rat
             exiting={FadeOutUp.duration(220)}
             style={[styles.slot, slot]}
           >
-            <Acorn size={ACORN} style={{ transform: [{ rotate: `${((i * 47) % 36) - 18}deg` }] }} />
+            <Acorn day size={ACORN} style={{ transform: [{ rotate: `${((i * 47) % 36) - 18}deg` }] }} />
           </Animated.View>
         ))}
         <View style={styles.shine} />

@@ -1,5 +1,7 @@
 import type { BookmarkType } from '@/store/bookmarks';
 
+import { getPage } from './getPage';
+
 /**
  * Reads a page's title, description, preview image and icon straight from the page
  * itself (Open Graph / meta tags). No third-party preview service is involved.
@@ -79,8 +81,8 @@ export async function fetchPreview(url: string, signal?: AbortSignal): Promise<L
   const fallback: LinkPreview = { title: domainOf(url), excerpt: '', type: guessType(url) };
   if (fallback.type === 'image') return { ...fallback, cover: url };
 
-  const res = await fetch(url, { signal, headers: { Accept: 'text/html,application/xhtml+xml' } });
-  const contentType = res.headers.get('content-type') ?? '';
+  const res = await getPage(url, signal);
+  const { contentType } = res;
   if (contentType.startsWith('image/')) return { ...fallback, type: 'image', cover: url };
   if (!contentType.includes('html')) return fallback;
 

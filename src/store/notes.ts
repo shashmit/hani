@@ -4,13 +4,50 @@ import { persist } from 'zustand/middleware';
 import { uid } from '@/lib/format';
 import { deviceStorage } from './storage';
 
+/** Icons a folder can wear (Feather names). */
+export const FOLDER_ICONS = [
+  'folder',
+  'book-open',
+  'briefcase',
+  'home',
+  'heart',
+  'star',
+  'feather',
+  'coffee',
+  'sun',
+  'zap',
+  'map-pin',
+  'globe',
+  'code',
+  'music',
+  'camera',
+  'shopping-bag',
+  'users',
+  'archive',
+] as const;
+export type FolderIcon = (typeof FOLDER_ICONS)[number];
+
+/** Colours a folder can take. The first is the plain acorn brown every folder starts with. */
+export const FOLDER_COLORS = ['#B07A1E', '#1F4A36', '#C7475B', '#3F7C9E', '#7A5EA8', '#5E9A4E', '#B8542E', '#3F9A8C'];
+
 /** A folder of notes. Folders nest through `parentId` (no parent = top level). */
 export type Folder = {
   id: string;
   name: string;
   parentId?: string;
+  /** Its own icon and colour; a plain folder if not set. */
+  icon?: FolderIcon;
+  color?: string;
   createdAt: number;
 };
+
+/** The icon and colour to draw a folder with. */
+export function folderLook(f: Pick<Folder, 'icon' | 'color'>) {
+  return {
+    icon: f.icon && (FOLDER_ICONS as readonly string[]).includes(f.icon) ? f.icon : ('folder' as FolderIcon),
+    color: f.color ?? FOLDER_COLORS[0],
+  };
+}
 
 /** A note ("file"): lives in one folder (or at the top level) and carries any number of tags. */
 export type Note = {
@@ -19,6 +56,8 @@ export type Note = {
   body: string;
   folderId?: string;
   tags: string[];
+  /** Names of its photos, whose files are on the phone that took them (see lib/photos). */
+  photos?: string[];
   pinned: boolean;
   createdAt: number;
   updatedAt: number;
@@ -29,13 +68,14 @@ type NotesState = {
   notes: Note[];
   /** Folders shown expanded in the tree. */
   openFolders: string[];
-  addFolder: (name: string, parentId?: string) => string;
+  addFolder: (name: string, parentId?: string, look?: Pick<Folder, 'icon' | 'color'>) => string;
   renameFolder: (id: string, name: string) => void;
+  updateFolder: (id: string, patch: Partial<Pick<Folder, 'name' | 'icon' | 'color'>>) => void;
   /** Delete a folder with everything inside it (sub-folders and their notes). */
   removeFolder: (id: string) => void;
   toggleFolder: (id: string, open?: boolean) => void;
   addNote: (n?: { folderId?: string; title?: string }) => string;
-  updateNote: (id: string, patch: Partial<Pick<Note, 'title' | 'body' | 'folderId' | 'tags' | 'pinned'>>) => void;
+  updateNote: (id: string, patch: Partial<Pick<Note, 'title' | 'body' | 'folderId' | 'tags' | 'photos' | 'pinned'>>) => void;
   removeNote: (id: string) => void;
 };
 
@@ -96,10 +136,10 @@ export const useNotes = create<NotesState>()(
       folders: [],
       notes: [],
       openFolders: ['f2'],
-      addFolder: (name, parentId) => {
+      addFolder: (name, parentId, look) => {
         const id = uid();
         set((s) => ({
-          folders: [...s.folders, { id, name, parentId, createdAt: Date.now() }],
+          folders: [...s.folders, { id, name, parentId, ...look, createdAt: Date.now() }],
           // Open the parent so the new folder is visible.
           openFolders: parentId && !s.openFolders.includes(parentId) ? [...s.openFolders, parentId] : s.openFolders,
         }));
@@ -107,6 +147,8 @@ export const useNotes = create<NotesState>()(
       },
       renameFolder: (id, name) =>
         set((s) => ({ folders: s.folders.map((f) => (f.id === id ? { ...f, name } : f)) })),
+      updateFolder: (id, patch) =>
+        set((s) => ({ folders: s.folders.map((f) => (f.id === id ? { ...f, ...patch } : f)) })),
       removeFolder: (id) =>
         set((s) => {
           const gone = folderSubtree(s.folders, id);
@@ -153,7 +195,7 @@ export const useNotes = create<NotesState>()(
       // A note left blank (say the app was closed mid-way through a new one) is dropped on load.
       merge: (saved, current) => {
         const s = { ...current, ...(saved as Partial<NotesState>) };
-        return { ...s, notes: s.notes.filter((n) => n.title.trim() || n.body.trim() || n.tags.length) };
+        return { ...s, notes: s.notes.filter((n) => n.title.trim() || n.body.trim() || n.tags.length || n.photos?.length) };
       },
     },
   ),

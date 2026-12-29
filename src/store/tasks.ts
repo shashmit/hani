@@ -2,14 +2,40 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 
 import { dateKey, uid } from '@/lib/format';
+import { colors } from '@/theme';
 import { deviceStorage } from './storage';
 
 export type Priority = 'low' | 'med' | 'high';
 
-export const PRIORITIES: Record<Priority, { label: string; bg: string; fg: string }> = {
-  low: { label: 'Low', bg: '#EEF6F1', fg: '#16794A' },
-  med: { label: 'Medium', bg: '#FFF2E6', fg: '#B5541B' },
-  high: { label: 'High', bg: '#F3E4E4', fg: '#8E1B17' },
+/** Chip colours are read live from the palette, so they follow the theme and light/dark. */
+export const PRIORITIES: Record<Priority, { label: string; readonly bg: string; readonly fg: string }> = {
+  low: {
+    label: 'Low',
+    get bg() {
+      return colors.sageSoft;
+    },
+    get fg() {
+      return colors.forestInk;
+    },
+  },
+  med: {
+    label: 'Medium',
+    get bg() {
+      return colors.honeySoft;
+    },
+    get fg() {
+      return colors.honeyInk;
+    },
+  },
+  high: {
+    label: 'High',
+    get bg() {
+      return colors.dangerSoft;
+    },
+    get fg() {
+      return colors.danger;
+    },
+  },
 };
 
 /** Deepest level a sub-task can sit at (0 = top-level task, 2 = sub-sub-task). */
@@ -28,6 +54,8 @@ export type Task = {
   date: string;
   parentId?: string;
   createdAt: number;
+  /** When its title or priority was last changed, if it was. */
+  updatedAt?: number;
 };
 
 type TasksState = {
@@ -36,6 +64,7 @@ type TasksState = {
   selectedDate: string;
   setSelectedDate: (date: string) => void;
   addTask: (t: { title: string; priority: Priority; date: string; parentId?: string }) => void;
+  updateTask: (id: string, patch: Partial<Pick<Task, 'title' | 'priority'>>) => void;
   /** Tick / untick a task. Sub-tasks follow their parent; parents follow their sub-tasks. */
   toggleTask: (id: string) => void;
   /** Remove a task and everything under it. */
@@ -114,6 +143,8 @@ export const useTasks = create<TasksState>()(
           // A new unfinished sub-task re-opens its (possibly finished) ancestors.
           return { tasks: syncAncestors([...s.tasks, task], parent?.id) };
         }),
+
+      updateTask: (id, patch) => set((s) => ({ tasks: s.tasks.map((t) => (t.id === id ? { ...t, ...patch, updatedAt: Date.now() } : t)) })),
 
       toggleTask: (id) =>
         set((s) => {

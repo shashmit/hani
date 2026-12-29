@@ -11,8 +11,8 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 import Svg, { Circle, Ellipse, Path, Rect } from 'react-native-svg';
-import * as Haptics from 'expo-haptics';
 
+import { haptics } from '@/lib/haptics';
 import { useMotionClock } from '@/lib/motion';
 
 /**
@@ -199,7 +199,7 @@ export function Squirrel({ size = 96, hopSignal, acorn = true, still, onPress, s
       accessibilityLabel="Hazel the squirrel"
       onPress={() => {
         hop();
-        Haptics.selectionAsync().catch(() => {});
+        haptics.tick();
         onPress?.();
       }}
       style={[box, style]}

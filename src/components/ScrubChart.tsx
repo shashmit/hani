@@ -1,41 +1,90 @@
-import * as Haptics from 'expo-haptics';
 import { useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
 import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 
+import { haptics } from '@/lib/haptics';
+import { toneOf } from '@/components/ui/Canopy';
 import { fonts, themed } from '@/theme';
 
-export type ScrubPoint = {
-  key: string;
-  /** Shown while this point is under the marker, e.g. "Sat, Nov 21". */
-  label: string;
-  value: number;
-  count: number;
-};
+import type { ScrubPoint } from '@/lib/spendingSeries';
 
 const H = 64;
-const tick = () => Haptics.selectionAsync().catch(() => {});
+const tick = haptics.scrub;
 
 /**
  * Spending as a row of bars with a marker you can drag. Put a finger anywhere on it and
  * glide: the marker follows, and the line above reads out that day (or month) and what
  * was spent. Lives on the forest card, so it draws in cream and honey.
  */
-export function ScrubChart({
-  points,
-  start,
-  money,
-  axis,
-}: {
+export function ScrubChart({ compact, onHover, onPick, ...props }: ScrubProps & CompactProps & { /** Desktop: low bars that answer the pointer. */ compact?: boolean }) {
+  return compact ? <CompactBars {...props} onHover={onHover} onPick={onPick} /> : <Scrubber {...props} />;
+}
+
+type ScrubProps = {
   points: ScrubPoint[];
   /** Index the marker starts on (today, usually). */
   start: number;
   money: (n: number) => string;
   /** Labels under the left edge, middle and right edge. */
   axis: [string, string, string];
-}) {
+};
+type CompactProps = {
+  /** The bar under the pointer, or null when it leaves. */
+  onHover?: (p: ScrubPoint | null) => void;
+  onPick?: (p: ScrubPoint) => void;
+};
+
+const BARS_H = 40;
+
+/** Desktop: 40px bars and three labels. Pointing at a bar reports it; what it says is shown by the page. */
+function CompactBars({ points, start, money, axis, onHover, onPick }: ScrubProps & CompactProps) {
+  const [over, setOver] = useState<number | null>(null);
+  const max = Math.max(...points.map((p) => p.value), 1);
+  const total = points.reduce((sum, p) => sum + p.value, 0);
+  const point = (i: number | null) => {
+    setOver(i);
+    onHover?.(i === null ? null : points[i]);
+  };
+  const label = `Spending over time, ${money(total)} in all`;
+  return (
+    <View role="img" aria-label={label} {...({ onMouseLeave: () => point(null) } as object)}>
+      <View style={styles.compactBars}>
+        {points.map((p, i) => (
+          <View
+            key={p.key}
+            style={styles.compactSlot}
+            {...({ onMouseEnter: () => point(i), onClick: () => p.value > 0 && onPick?.(p) } as object)}
+          >
+            <View
+              style={[
+                styles.compactBar,
+                p.value > 0
+                  ? [{ height: Math.max(4, (p.value / max) * BARS_H) }, styles.barFullQuiet, i === start && styles.compactNow, i === over && styles.compactOver]
+                  : [styles.compactEmpty, i === over && styles.compactOver],
+              ]}
+            />
+          </View>
+        ))}
+      </View>
+      <View style={styles.compactAxis}>
+        {axis.map((text, i) => (
+          <Text key={i} style={styles.compactText}>
+            {text}
+          </Text>
+        ))}
+      </View>
+    </View>
+  );
+}
+
+function Scrubber({
+  points,
+  start,
+  money,
+  axis,
+}: ScrubProps) {
   const n = points.length;
   const [width, setWidth] = useState(0);
   const [index, setIndex] = useState(Math.min(Math.max(start, 0), n - 1));
@@ -145,9 +194,11 @@ export function ScrubChart({
       </GestureDetector>
 
       <View style={styles.axis}>
-        <Text style={styles.axisText}>{axis[0]}</Text>
-        <Text style={styles.axisText}>{axis[1]}</Text>
-        <Text style={styles.axisText}>{axis[2]}</Text>
+        {axis.map((label, i) => (
+          <Text key={i} style={styles.axisText}>
+            {label}
+          </Text>
+        ))}
       </View>
     </View>
   );
@@ -158,7 +209,7 @@ const CREAM = '#FFF4DF';
 const styles = themed((colors) => StyleSheet.create({
   readout: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: 10, marginBottom: 6 },
   readLabel: { fontFamily: fonts.semibold, fontSize: 13.5, color: CREAM },
-  readValue: { flexShrink: 1, fontFamily: fonts.medium, fontSize: 13, color: CREAM, opacity: 0.85 },
+  readValue: { flexShrink: 1, fontFamily: fonts.medium, fontSize: 13, color: toneOf('money').soft },
   // Taller than the bars so it's an easy target for a thumb.
   touch: { height: H + 16, justifyContent: 'flex-end', paddingBottom: 6 },
   marker: {
@@ -175,6 +226,17 @@ const styles = themed((colors) => StyleSheet.create({
   barFull: { backgroundColor: CREAM, opacity: 0.75 },
   barEmpty: { backgroundColor: CREAM, opacity: 0.28 },
   barOn: { backgroundColor: colors.honey, opacity: 1 },
+  // Desktop, on a plain surface
+  barFullQuiet: { backgroundColor: colors.forestInk, opacity: 0.55 },
   axis: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 4 },
-  axisText: { fontFamily: fonts.medium, fontSize: 11.5, color: CREAM, opacity: 0.6 },
+  // Desktop
+  compactBars: { flexDirection: 'row', height: BARS_H },
+  compactSlot: { flex: 1, alignItems: 'center', justifyContent: 'flex-end' },
+  compactBar: { width: '62%', maxWidth: 28, borderRadius: 3 },
+  compactEmpty: { height: 2, borderRadius: 1, backgroundColor: colors.line },
+  compactNow: { backgroundColor: colors.acorn, opacity: 1 },
+  compactOver: { backgroundColor: colors.forestInk, opacity: 1 },
+  compactAxis: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 4 },
+  compactText: { fontFamily: fonts.medium, fontSize: 11.5, lineHeight: 14, color: colors.inkSoft },
+  axisText: { fontFamily: fonts.medium, fontSize: 12, color: toneOf('money').soft },
 }));

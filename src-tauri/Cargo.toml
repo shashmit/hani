@@ -26,3 +26,5 @@ tauri-plugin-log = "2"
 tauri-plugin-store = "2.5.1"
 tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
+# The sync key is kept in the system keychain (macOS Keychain, Windows Credential Manager).
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }

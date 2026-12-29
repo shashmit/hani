@@ -1,12 +1,11 @@
 import { Feather } from '@expo/vector-icons';
-import * as Haptics from 'expo-haptics';
-import { router } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
+import { useIsFocused } from 'expo-router';
+import { StatusBar } from 'expo-status-bar';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { BackHandler, Pressable, StyleSheet, Text, View } from 'react-native';
 import {
   GestureDetector,
   useCompetingGestures,
-  useLongPressGesture,
   usePanGesture,
   useTapGesture,
 } from 'react-native-gesture-handler';
@@ -18,245 +17,104 @@ import Animated, {
   useAnimatedReaction,
   useAnimatedStyle,
   useDerivedValue,
-  useReducedMotion,
   useSharedValue,
-  withDelay,
-  withSequence,
   withSpring,
-  withTiming,
   type SharedValue,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
 
 import type { BlockDef } from '@/blocks';
-import { Squirrel } from '@/components/mascot/Squirrel';
 import { Guide } from '@/components/Guide';
 import { useSidePanelOptional } from '@/components/SidePanel';
+import { toneOf } from '@/components/ui/Canopy';
 import { BlockActive, BlockSpace } from '@/lib/blockSpace';
+import { haptics } from '@/lib/haptics';
 import { MotionClock } from '@/lib/motion';
+import { openPage } from '@/lib/openPage';
+import { rowActions } from '@/lib/rowActions';
+import { useHome } from '@/store/home';
 import { colors, fonts, themed } from '@/theme';
 
-/**
- * Vertical stack of full-screen "sheets" on a black backdrop, joined by a dock.
- *
- * At rest the current block fills the screen and the dock is a small floating black
- * pill naming the neighbouring block. Pull the pill and the sheets pull apart: the
- * current one gets rounded corners and lifts, the pill stretches into a full-width
- * black bar with a grab handle sitting in the gap, and the next sheet follows
- * underneath. When the pull completes, the bar shrinks back into a pill.
- *
- * Pulling the dock is the only way between blocks. Swiping the content never changes
- * block, and neither does pressing or holding the dock: nothing moves until the
- * finger actually pulls, and a release only commits after a real pull or flick.
- *
- * Every boundary between two blocks has its own dock, so a middle block shows two: one
- * at the top (back to the block above) and one at the bottom (on to the block below).
- * Holding a dock still opens a menu of every block, to jump straight to any of them.
- *
- * Everything is driven by one shared value, `pos` (in pages), and drawn with
- * transforms only, so sheets, gap, bar and finger all move in the same frame:
- *  - while the finger is down, the bar sits exactly under it (1:1);
- *  - on release, a spring seeded with the finger's velocity finishes the move.
- */
-
-/** Height of the dock, and of the gap that opens between sheets. */
-const DOCK_H = 56;
-const PILL_W = 204;
-/** Pill on the top edge of a middle block: just the label, no Hazel or + button. */
-const PILL_COMPACT = 150;
-const SHEET_RADIUS = 38;
-/** Travel (pt) over which the seam opens / closes at each end of a pull. */
-const RAMP = 150;
-
-/** A pull must travel this far before a flick counts, so a wobbly hold never commits. */
-const MIN_FLICK_TRAVEL = 28;
-const FLICK_VELOCITY = 650;
-/** Share of the page to pull before release commits without a flick. */
-const COMMIT_SHARE = 0.28;
-
-/** Full-page settle: critically damped (no overshoot past the screen edge). */
-const SNAP = { duration: 480, dampingRatio: 1 } as const;
-
-function smoothstep(x: number) {
-  'worklet';
-  const t = Math.min(1, Math.max(0, x));
-  return t * t * (3 - 2 * t);
-}
-
-/** 0 at rest, 1 while the sheets are apart. `p` is the seam's travel (0..height). */
-function seamOpen(p: number, height: number) {
-  'worklet';
-  return smoothstep(Math.min(p, height - p) / RAMP);
-}
-
-type Geometry = {
-  height: number;
-  width: number;
-  /** Centre Y of the pill when resting at the bottom / top of the screen. */
-  restBottom: number;
-  restTop: number;
-  last: number;
-};
-
-
-/**
- * Centre Y of the bar for seam travel `p`. At rest it floats at its rest spot; once the
- * seam is open it sits exactly in the gap. Strictly decreasing in `p` (RAMP is long
- * enough for that), so it can be inverted to put the bar under the finger.
- */
-function barY(p: number, g: Geometry) {
-  'worklet';
-  const boundary = g.height - p;
-  const rest = p < g.height / 2 ? g.restBottom - g.height : g.restTop;
-  return boundary + rest * (1 - seamOpen(p, g.height));
-}
-
-/** Seam travel that puts the bar's centre at `y`. */
-function travelForBarY(y: number, g: Geometry) {
-  'worklet';
-  if (y >= barY(0, g)) return 0;
-  if (y <= barY(g.height, g)) return g.height;
-  let lo = 0;
-  let hi = g.height;
-  for (let i = 0; i < 18; i++) {
-    const mid = (lo + hi) / 2;
-    if (barY(mid, g) > y) lo = mid;
-    else hi = mid;
-  }
-  return (lo + hi) / 2;
-}
+/** Height of the dock: the undo bar floats over it. */
+export const DOCK_H = 64;
+const MAX_DOCK_WIDTH = 496;
+const DOCK_PADDING = 8;
+const ADD_SIZE = 48;
+const DOCK_GAP = 4;
+/** Room a list leaves so its last rows can scroll clear of the dock. */
+const SPACE_ABOVE_DOCK = 108;
 
 type Props = {
   blocks: BlockDef[];
-  /** Rendered at the top of the first sheet (logo etc.). */
-  header?: React.ReactNode;
-  /** The user dragged the blocks into a new order (keys, top to bottom). */
   onReorder?: (keys: string[]) => void;
 };
 
-/** Room under a sheet's content: clears the dock resting on its bottom edge, if any. */
-const SPACE_ABOVE_DOCK = { bottom: 96 };
-const SPACE_AT_END = { bottom: 30 };
-
-export function BlockPager({ blocks, header, onReorder }: Props) {
+export function BlockPager({ blocks, onReorder }: Props) {
   const insets = useSafeAreaInsets();
-  const pos = useSharedValue(0);
-  const [size, setSize] = useState({ w: 0, h: 0 });
-  const [index, setIndex] = useState(0);
-  const { h: height, w: width } = size;
-  const last = blocks.length - 1;
-  const panel = useSidePanelOptional();
-
-  const indexRef = useRef(0);
-  const updateIndex = (i: number) => {
-    if (indexRef.current === i) return;
-    indexRef.current = i;
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-    setIndex(i);
+  const focused = useIsFocused();
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  const [selectedKey, setSelectedKey] = useState<string>();
+  /** Held the tabs (every block), or the + (everything that can be added). */
+  const [menu, setMenu] = useState<'blocks' | 'add' | null>(null);
+  const closeMenu = useCallback(() => setMenu(null), []);
+  useEffect(() => {
+    useHome.setState({ covered: !!menu });
+    return () => useHome.setState({ covered: false });
+  }, [menu]);
+  const index = Math.max(0, blocks.findIndex((b) => b.key === selectedKey));
+  const current = blocks[index];
+  const width = Math.min(size.width - 16, MAX_DOCK_WIDTH);
+  const railWidth = width - DOCK_PADDING * 2 - ADD_SIZE - DOCK_GAP;
+  const bottom = insets.bottom + 16;
+  const open = (key: string) => {
+    if (key !== current.key) tick();
+    setSelectedKey(key);
   };
-
-  const goTo = (i: number) => {
-    pos.set(withSpring(i, SNAP));
-    updateIndex(i);
+  const hold = (which: 'blocks' | 'add') => {
+    haptics.hold();
+    setMenu(which);
   };
-
-  // Long-press menu: which dock opened it (its boundary), or null when closed.
-  const [menuFrom, setMenuFrom] = useState<number | null>(null);
-  const openMenu = (k: number) => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-    setMenuFrom(k);
-  };
-
-  // A new order keeps you on the block you were looking at, wherever it moved to.
-  const reorder = (keys: string[]) => {
-    const here = blocks[indexRef.current]?.key;
-    const i = Math.max(0, keys.indexOf(here));
-    indexRef.current = i;
-    setIndex(i);
-    pos.set(i);
-    onReorder?.(keys);
-  };
-
-  // Space reserved in a sheet for the dock when it rests there.
-  const dockTopSpace = insets.top + 10 + DOCK_H + 12;
-
-  const geometry: Geometry = {
-    height,
-    width,
-    restBottom: height - insets.bottom - 16 - DOCK_H / 2,
-    restTop: insets.top + 10 + DOCK_H / 2,
-    last,
+  const add = (block: BlockDef) => {
+    haptics.tick();
+    setMenu(null);
+    // From a folder of notes, the new one goes in it.
+    const { folder } = useHome.getState();
+    if (block.key === 'notes' && current.key === 'notes' && folder && folder !== 'loose') {
+      openPage({ pathname: '/add-note', params: { folderId: folder } });
+    } else openPage(block.addRoute);
   };
 
   return (
-    <View
-      style={styles.root}
-      onLayout={(e) => setSize({ w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height })}
-    >
-      {height > 0 && (
+    <View style={styles.root} onLayout={({ nativeEvent: { layout } }) => setSize(layout)}>
+      {current && railWidth > 0 && (
         <>
-          {blocks.map((b, i) => (
-            <Sheet
-              key={b.key}
-              index={i}
-              height={height}
-              ground={b.ground}
-              pos={pos}
-              panelProgress={panel?.progress}
-              // Every sheet after the first has a dock resting along its top edge.
-              paddingTop={i > 0 ? dockTopSpace : insets.top}
-              paddingBottom={insets.bottom + 10}
-            >
-              <BlockSpace.Provider value={i < last ? SPACE_ABOVE_DOCK : SPACE_AT_END}>
-                <BlockActive.Provider value={i === index}>
-                  {i === 0 && header}
-                  <b.Component />
-                </BlockActive.Provider>
-              </BlockSpace.Provider>
-            </Sheet>
+          {/* The block's colour runs behind the status bar, so its icons follow the block. */}
+          {focused && <StatusBar style={toneOf(current.key).lightStatus ? 'light' : 'dark'} />}
+          {blocks.map((block) => (
+            <Section key={block.key} block={block} visible={block.key === current.key}
+              bottom={insets.bottom + SPACE_ABOVE_DOCK} />
           ))}
-
-          {blocks.slice(0, -1).map((b, k) => (
-            <Dock
-              key={`dock-${k}`}
-              k={k}
-              blocks={blocks}
-              index={index}
-              pos={pos}
-              g={geometry}
-              onSnap={updateIndex}
-              goTo={goTo}
-              onHold={openMenu}
-              onSettings={() => router.push('/settings')}
-            />
-          ))}
-
-          {index === 0 && last > 0 && menuFrom === null && (
-            <Guide
-              width={width}
-              height={height}
-              dockY={geometry.restBottom}
-              pillWidth={PILL_W}
-              nextTitle={blocks[1].title}
-            />
+          <View style={[styles.dock, { width, bottom }]}>
+            <SectionSlider blocks={blocks} index={index} width={railWidth}
+              onSelect={open} onHold={() => hold('blocks')} />
+            <Pressable accessibilityRole="button" accessibilityLabel={current.addLabel}
+              style={({ pressed }) => [styles.dockPlus, pressed && styles.dockPlusPressed]}
+              accessibilityHint="Hold to add something else"
+              {...rowActions(blocks.filter((b) => b !== current).map((b) => ({ label: b.addLabel, run: () => add(b) })))}
+              onPress={() => add(current)} onLongPress={() => hold('add')}>
+              <Feather name="plus" size={20} color={colors.onHoney} />
+            </Pressable>
+          </View>
+          {!menu && (
+            <Guide width={size.width} height={size.height} dockY={size.height - bottom - DOCK_H / 2} pillWidth={width} />
           )}
-
-          {menuFrom !== null && (
-            <BlockMenu
-              blocks={blocks}
-              current={blocks[index]?.key}
-              // Opens next to the dock that was held: above a bottom dock, below a top one.
-              atTop={menuFrom < index}
-              insets={insets}
-              onPick={(key) => {
-                setMenuFrom(null);
-                const i = blocks.findIndex((b) => b.key === key);
-                if (i >= 0 && i !== index) goTo(i);
-              }}
-              onReorder={onReorder ? reorder : undefined}
-              onClose={() => setMenuFrom(null)}
-            />
+          {menu === 'add' && <AddMenu blocks={blocks} insets={insets} onPick={add} onClose={closeMenu} />}
+          {menu === 'blocks' && (
+            <BlockMenu blocks={blocks} current={current.key} insets={insets}
+              onPick={(key) => { open(key); closeMenu(); }}
+              onReorder={onReorder && ((keys) => { setSelectedKey(current.key); onReorder(keys); })}
+              onClose={closeMenu} />
           )}
         </>
       )}
@@ -264,358 +122,70 @@ export function BlockPager({ blocks, header, onReorder }: Props) {
   );
 }
 
-function Sheet({
-  index,
-  height,
-  ground,
-  pos,
-  panelProgress,
-  paddingTop,
-  paddingBottom,
-  children,
-}: {
-  index: number;
-  height: number;
-  ground: string;
-  pos: SharedValue<number>;
-  /** Side panel progress (0 = home showing). Idle motion pauses while it moves. */
-  panelProgress?: SharedValue<number>;
-  paddingTop: number;
-  paddingBottom: number;
-  children: React.ReactNode;
+/** Keep each section mounted so returning to it restores its list and filter state. */
+function Section({ block, visible, bottom }: {
+  block: BlockDef;
+  visible: boolean;
+  bottom: number;
 }) {
-  const style = useAnimatedStyle(() => {
-    const d = pos.get() - index;
-    // How far apart this sheet is from the one below it / above it.
-    const below = d > 0 && d < 1 ? seamOpen(d * height, height) : 0;
-    const above = d < 0 && d > -1 ? seamOpen((d + 1) * height, height) : 0;
-    return {
-      borderBottomLeftRadius: SHEET_RADIUS * below,
-      borderBottomRightRadius: SHEET_RADIUS * below,
-      borderTopLeftRadius: SHEET_RADIUS * above,
-      borderTopRightRadius: SHEET_RADIUS * above,
-      // Stack position, plus half a dock-height gap either side of an open seam.
-      transform: [{ translateY: -d * height + ((above - below) * DOCK_H) / 2 }],
-    };
-  });
-
-  // Idle motion inside a sheet runs only while it is the settled, visible one.
-  const active = useDerivedValue(
-    () => Math.abs(pos.get() - index) < 0.001 && (panelProgress ? panelProgress.get() === 0 : true),
-  );
-
+  const panel = useSidePanelOptional()?.progress;
+  const space = useMemo(() => ({ bottom }), [bottom]);
+  const active = useDerivedValue(() => visible && (!panel || panel.get() === 0));
   return (
-    <Animated.View style={[{ height, paddingTop, paddingBottom, backgroundColor: ground }, styles.sheet, style]}>
-      <MotionClock active={active}>{children}</MotionClock>
-    </Animated.View>
+    <View style={[styles.section, { display: visible ? 'flex' : 'none' }]}>
+      <MotionClock active={active}>
+        <BlockSpace.Provider value={space}>
+          <BlockActive.Provider value={visible}>
+            <block.Component />
+          </BlockActive.Provider>
+        </BlockSpace.Provider>
+      </MotionClock>
+    </View>
   );
 }
 
-function Dock({
-  k,
-  blocks,
-  index,
-  pos,
-  g,
-  onSnap,
-  goTo,
-  onHold,
-  onSettings,
-}: {
-  /** This dock joins block `k` (above) and block `k + 1` (below). */
-  k: number;
+function SectionSlider({ blocks, index, width, onSelect, onHold }: {
   blocks: BlockDef[];
   index: number;
-  pos: SharedValue<number>;
-  g: Geometry;
-  onSnap: (i: number) => void;
-  goTo: (i: number) => void;
-  onHold: (k: number) => void;
-  onSettings: () => void;
+  width: number;
+  onSelect: (key: string) => void;
+  onHold: () => void;
 }) {
-  const { width, last } = g;
-  const upperBlock = blocks[k];
-  const lowerBlock = blocks[k + 1];
-  // Resting at the top of a middle block, the dock is a compact label-only pill: Hazel
-  // and + live on that block's bottom dock instead.
-  const compactTop = k + 1 < last;
-  const restingTop = index === k + 1;
-  const showsTools = !(restingTop && compactTop);
-  const current = blocks[index];
-  const target = index <= k ? lowerBlock : upperBlock;
-
-  /** Seam travel (0..1), openness and bar position for this dock's boundary. */
-  const seam = useDerivedValue(() => {
-    const p = pos.get();
-    const f = Math.min(1, Math.max(0, p - k));
-    // Away from its boundary, the dock rides along with the sheet edge it rests on.
-    const away = p < k ? (k - p) * g.height : p > k + 1 ? -(p - k - 1) * g.height : 0;
-    const rest = f >= 0.5 && compactTop ? PILL_COMPACT : PILL_W;
-    return { f, m: seamOpen(f * g.height, g.height), y: barY(f * g.height, g) + away, rest };
-  });
-
-  const barStyle = useAnimatedStyle(() => ({
-    transform: [{ translateY: seam.get().y - DOCK_H / 2 }],
-  }));
-  // The pill is built from two round caps and a middle that only scales, so it can
-  // stretch into a full-width bar with transforms alone (no layout per frame).
-  const pillWidth = (m: number, rest: number) => {
-    'worklet';
-    return rest + (width - rest) * m;
-  };
-  const leftCapStyle = useAnimatedStyle(() => {
-    const { m, rest } = seam.get();
-    return { transform: [{ translateX: (width - pillWidth(m, rest)) / 2 }] };
-  });
-  const rightCapStyle = useAnimatedStyle(() => {
-    const { m, rest } = seam.get();
-    return { transform: [{ translateX: (width + pillWidth(m, rest)) / 2 - DOCK_H }] };
-  });
-  const middleStyle = useAnimatedStyle(() => {
-    const { m, rest } = seam.get();
-    return { transform: [{ scaleX: (pillWidth(m, rest) - DOCK_H) / width }] };
-  });
-  // Hazel and + sit in the pill's ends; on a compact pill they only show once it opens up.
-  const toolsOpacity = (f: number, m: number) => {
-    'worklet';
-    return f >= 0.5 && compactTop ? m : 1;
-  };
-  const avatarStyle = useAnimatedStyle(() => {
-    const { f, m, rest } = seam.get();
-    return {
-      opacity: toolsOpacity(f, m),
-      transform: [{ translateX: (width - pillWidth(m, rest)) / 2 + 8 + 12 * m }],
-    };
-  });
-  const plusStyle = useAnimatedStyle(() => {
-    const { f, m, rest } = seam.get();
-    return {
-      opacity: toolsOpacity(f, m),
-      transform: [{ translateX: (width + pillWidth(m, rest)) / 2 - 8 - 12 * m - 40 }],
-    };
-  });
-  // The pill floats (shadow); the bar is flush with the backdrop (no shadow).
-  const shadowStyle = useAnimatedStyle(() => {
-    const { m, rest } = seam.get();
-    return { opacity: 1 - m, transform: [{ scaleX: rest / PILL_W }] };
-  });
-
-  // Label naming the block below (shown while resting above the boundary) ...
-  const lowerLabelStyle = useAnimatedStyle(() => {
-    const { f, m } = seam.get();
-    return { opacity: f < 0.5 ? 1 - m : 0 };
-  });
-  // ... the block above (shown while resting below it) ...
-  const upperLabelStyle = useAnimatedStyle(() => {
-    const { f, m } = seam.get();
-    return { opacity: f >= 0.5 ? 1 - m : 0 };
-  });
-  // ... and the grab handle while the sheets are apart.
-  const handleStyle = useAnimatedStyle(() => {
-    const m = seam.get().m;
-    return { opacity: m, transform: [{ scaleX: 0.5 + 0.5 * m }] };
-  });
-
-  // ---- Pull gesture ----------------------------------------------------------------
-  /** Bar centre minus finger Y at grab, and seam side (0 = bar resting at the bottom, 1 = at the top). */
-  const startBar = useSharedValue(0);
-  const startSide = useSharedValue(0);
-  const dragging = useSharedValue(false);
-  /** Whether this touch ever became a pull (vs a press, hold, or a tap on + / Hazel). */
-  const pulled = useSharedValue(false);
-  /** Finger's screen Y at touch-down. */
-  const touchY = useSharedValue(0);
-
+  const count = blocks.length;
+  const step = width / count;
+  const lastSlot = useSharedValue(index);
+  const selectSlot = (slot: number) => onSelect(blocks[slot].key);
   const pan = usePanGesture({
-    // Ignore the small wobble of a finger that is just pressing or holding.
-    activeOffsetY: [-10, 10],
-    onBegin: (e) => {
-      'worklet';
-      pulled.set(false);
-      touchY.set(e.absoluteY);
-      // Catch the sheets mid-flight: freeze them where they are under the finger.
-      cancelAnimation(pos);
-    },
-    onActivate: () => {
-      'worklet';
-      const f = Math.min(1, Math.max(0, pos.get() - k));
-      // Anchor at touch-down, so the bar is under the finger from the first frame.
-      startBar.set(barY(f * g.height, g) - touchY.get());
-      startSide.set(f >= 0.5 ? 1 : 0);
-      pulled.set(true);
-      dragging.set(true);
-    },
+    activeOffsetX: [-7, 7],
+    failOffsetY: [-10, 10],
+    onBegin: () => { 'worklet'; lastSlot.set(index); },
     onUpdate: (e) => {
       'worklet';
-      // Ignore any stray update that arrives after release, so it can't cancel the snap.
-      if (!dragging.get()) return;
-      // The bar goes exactly where the finger is; the sheets follow from that.
-      // Screen coordinates on purpose: `translationY` is measured against the bar,
-      // which itself moves, so it would drift (and creep while the finger is held).
-      const p = travelForBarY(startBar.get() + e.absoluteY, g);
-      pos.set(k + p / g.height);
-    },
-    onDeactivate: (e) => {
-      'worklet';
-      dragging.set(false);
-      const f = Math.min(1, Math.max(0, pos.get() - k));
-      const from = startSide.get();
-      // Travel in pt towards the next block (positive) or the previous one (negative).
-      const travel = (f - from) * g.height;
-
-      let to = from;
-      if (!e.canceled) {
-        if (e.velocityY < -FLICK_VELOCITY && travel > MIN_FLICK_TRAVEL) to = 1;
-        else if (e.velocityY > FLICK_VELOCITY && travel < -MIN_FLICK_TRAVEL) to = 0;
-        else if (from === 0) to = f > COMMIT_SHARE ? 1 : 0;
-        else to = f < 1 - COMMIT_SHARE ? 0 : 1;
-      }
-      // Leave the finger at the speed it was moving (pages per second).
-      pos.set(withSpring(k + to, { ...SNAP, velocity: -e.velocityY / g.height }));
-      scheduleOnRN(onSnap, k + to);
-    },
-    onFinalize: () => {
-      'worklet';
-      // A press that never became a pull: if it caught the sheets mid-flight, finish
-      // the move to the nearest block instead of leaving them parked half way.
-      if (pulled.get()) return;
-      const p = pos.get();
-      const nearest = Math.round(p);
-      if (Math.abs(p - nearest) > 0.001) {
-        pos.set(withSpring(nearest, SNAP));
-        scheduleOnRN(onSnap, nearest);
-      }
+      const slot = Math.max(0, Math.min(count - 1, Math.floor(e.x / step)));
+      if (slot === lastSlot.get()) return;
+      lastSlot.set(slot);
+      scheduleOnRN(selectSlot, slot);
     },
   });
-
-  // Holding the dock still (no pull) opens the block menu. Whichever of the two
-  // gestures starts first wins: moving past 10pt is a pull, staying put is a hold.
-  const hold = useLongPressGesture({
-    minDuration: 380,
-    maxDistance: 10,
-    onActivate: () => {
-      'worklet';
-      scheduleOnRN(onHold, k);
-    },
-  });
-  const gesture = useCompetingGestures(pan, hold);
-
-  // Screen readers can't pull; give them an action instead.
-  const accessibilityGo = () => goTo(index <= k ? k + 1 : k);
-
+  const thumb = useAnimatedStyle(() => ({
+    transform: [{ translateX: withSpring(index * step, { duration: 180, dampingRatio: 1 }) }],
+  }));
   return (
-    <GestureDetector gesture={gesture}>
-      <Animated.View style={[styles.dock, { width }, barStyle]} pointerEvents="box-none">
-        <View pointerEvents="none" style={[styles.shadowWrap, { width }]}>
-          <Animated.View style={[styles.dockShadow, shadowStyle]} />
-        </View>
-
-        {/* Pill / bar body. All three pieces are touchable so the whole bar can be pulled. */}
-        <Animated.View
-          style={[styles.middle, { width }, middleStyle]}
-          accessible
-          accessibilityRole="button"
-          accessibilityLabel={`Pull to go to ${target.title}. Hold for all blocks.`}
-          accessibilityActions={[
-            { name: 'activate', label: `Go to ${target.title}` },
-            { name: 'longpress', label: 'Show all blocks' },
-          ]}
-          onAccessibilityAction={(e) =>
-            e.nativeEvent.actionName === 'longpress' ? onHold(k) : accessibilityGo()
-          }
-        />
-        <Animated.View style={[styles.cap, leftCapStyle]} />
-        <Animated.View style={[styles.cap, rightCapStyle]} />
-
-        <View pointerEvents="none" style={[styles.labels, { width }]}>
-          <Animated.View style={[styles.dockLabel, lowerLabelStyle]}>
-            <Text style={styles.dockText}>{lowerBlock.title}</Text>
-            <Feather name="chevron-up" size={16} color="rgba(255,244,223,0.6)" />
-          </Animated.View>
-          <Animated.View style={[styles.dockLabel, upperLabelStyle]}>
-            <Text style={styles.dockText}>{upperBlock.title}</Text>
-            <Feather name="chevron-down" size={16} color="rgba(255,244,223,0.6)" />
-          </Animated.View>
-          <Animated.View style={[styles.handle, handleStyle]} />
-        </View>
-
-        <Animated.View style={[styles.dockAvatar, avatarStyle]} pointerEvents={showsTools ? 'auto' : 'none'}>
-          <DockAvatar hopSignal={index} onPress={onSettings} />
-        </Animated.View>
-
-        <Animated.View style={[styles.plusSlot, plusStyle]} pointerEvents={showsTools ? 'auto' : 'none'}>
-          <Pressable
-            style={({ pressed }) => [styles.dockPlus, pressed && styles.dockPlusPressed]}
-            onPress={() => {
-              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-              router.push(current.addRoute);
-            }}
-            hitSlop={8}
-            accessibilityRole="button"
-            accessibilityLabel={current.addLabel}
-          >
-            <Feather name="plus" size={20} color={colors.onHoney} />
+    <GestureDetector gesture={pan}>
+      <View style={[styles.rail, { width }]}>
+        <Animated.View pointerEvents="none" style={[styles.thumb, { width: step }, thumb]} />
+        {blocks.map((block, i) => (
+          <Pressable key={block.key} style={styles.stop} accessibilityRole="tab"
+            accessibilityLabel={block.title} accessibilityState={{ selected: i === index }}
+            onPress={() => onSelect(block.key)} onLongPress={onHold}>
+            <Feather name={block.icon} size={15} color={i === index ? colors.onHoney : colors.cream} />
+            <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.stopText, i === index && { color: colors.onHoney }]}>
+              {block.title}
+            </Text>
           </Pressable>
-        </Animated.View>
-      </Animated.View>
+        ))}
+      </View>
     </GestureDetector>
-  );
-}
-
-/** How often Hazel turns into a gear, and for how long. */
-const GEAR_EVERY = 15000;
-const GEAR_HOLD = 1600;
-
-/**
- * Hazel on the dock doubles as the settings button. So that's discoverable, she flips
- * into a gear for a moment every 15 seconds, then back.
- */
-function DockAvatar({ hopSignal, onPress }: { hopSignal: number; onPress: () => void }) {
-  const reduce = useReducedMotion();
-  const gear = useSharedValue(0);
-  useEffect(() => {
-    const t = setInterval(() => {
-      gear.set(
-        withSequence(
-          withTiming(1, { duration: reduce ? 0 : 320 }),
-          withDelay(GEAR_HOLD, withTiming(0, { duration: reduce ? 0 : 320 })),
-        ),
-      );
-    }, GEAR_EVERY);
-    return () => clearInterval(t);
-  }, [gear, reduce]);
-
-  const hazel = useAnimatedStyle(() => ({
-    opacity: 1 - gear.get(),
-    transform: [{ scale: 1 - gear.get() * 0.4 }],
-  }));
-  const cog = useAnimatedStyle(() => ({
-    opacity: gear.get(),
-    transform: [{ rotate: `${gear.get() * 180}deg` }, { scale: 0.6 + gear.get() * 0.4 }],
-  }));
-
-  return (
-    <View
-      style={styles.avatarFill}
-      accessible
-      accessibilityRole="button"
-      accessibilityLabel="Settings"
-      accessibilityActions={[{ name: 'activate' }]}
-      onAccessibilityAction={onPress}
-    >
-      <Animated.View style={hazel}>
-        <Squirrel
-          size={42}
-          hopSignal={hopSignal}
-          acorn={false}
-          onPress={onPress}
-          style={{ transform: [{ translateX: -5 }, { translateY: 7 }] }}
-        />
-      </Animated.View>
-      <Animated.View style={[styles.avatarFill, styles.avatarGear, cog]} pointerEvents="none">
-        <Feather name="settings" size={20} color={colors.cream} />
-      </Animated.View>
-    </View>
   );
 }
 
@@ -624,8 +194,46 @@ const ROW_H = 64;
 const ROW_STEP = ROW_H + 4;
 const ROW_SPRING = { damping: 22, stiffness: 300, mass: 0.7 };
 
-const tick = () => Haptics.selectionAsync().catch(() => {});
-const lift = () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+const tick = haptics.tick;
+
+/** What can be added, from whichever block you are on. Opened by holding the +. */
+function AddMenu({ blocks, insets, onPick, onClose }: {
+  blocks: BlockDef[];
+  insets: { bottom: number };
+  onPick: (block: BlockDef) => void;
+  onClose: () => void;
+}) {
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      onClose();
+      return true;
+    });
+    return () => sub.remove();
+  }, [onClose]);
+  return (
+    <Animated.View entering={FadeIn.duration(140)} exiting={FadeOut.duration(140)} style={styles.menuBackdrop}>
+      <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="Close menu" />
+      <Animated.View
+        entering={FadeInDown.springify().damping(18).stiffness(220)}
+        style={[styles.menu, { bottom: insets.bottom + 16 + DOCK_H + 10 }]}
+        accessibilityRole="menu"
+      >
+        <View style={styles.menuHead}>
+          <Text style={styles.menuTitle}>Add</Text>
+        </View>
+        {blocks.map((b) => (
+          <Pressable key={b.key} onPress={() => onPick(b)} accessibilityRole="menuitem" accessibilityLabel={b.addName}
+            style={({ pressed }) => [styles.addItem, pressed && styles.addItemPressed]}>
+            <View style={[styles.menuIcon, { backgroundColor: b.menuTint }]}>
+              <Feather name={b.icon} size={18} color={colors.ink} />
+            </View>
+            <Text style={styles.menuItemTitle}>{b.addName}</Text>
+          </Pressable>
+        ))}
+      </Animated.View>
+    </Animated.View>
+  );
+}
 
 /**
  * Menu of every block, opened by holding a dock. Tap a row to jump there; hold a row
@@ -634,7 +242,6 @@ const lift = () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch
 function BlockMenu({
   blocks,
   current,
-  atTop,
   insets,
   onPick,
   onReorder,
@@ -643,7 +250,6 @@ function BlockMenu({
   blocks: BlockDef[];
   /** Key of the block on screen. */
   current: string | undefined;
-  atTop: boolean;
   insets: { top: number; bottom: number };
   onPick: (key: string) => void;
   /** Omit to make the list fixed. */
@@ -686,7 +292,7 @@ function BlockMenu({
         entering={FadeInDown.springify().damping(18).stiffness(220)}
         style={[
           styles.menu,
-          atTop ? { top: insets.top + edge } : { bottom: insets.bottom + 16 + edge - 12 },
+          { bottom: insets.bottom + 16 + edge - 12 },
         ]}
         accessibilityRole="menu"
       >
@@ -778,7 +384,7 @@ function MenuRow({
       startTop.set(top.get());
       dragging.set(true);
       pressed.set(false);
-      scheduleOnRN(lift);
+      scheduleOnRN(haptics.lift);
     },
     onUpdate: (e) => {
       'worklet';
@@ -841,7 +447,7 @@ function MenuRow({
           else onPick();
         }}
       >
-        <View style={[styles.menuIcon, { backgroundColor: b.ground }]}>
+        <View style={[styles.menuIcon, { backgroundColor: b.menuTint }]}>
           <Feather name={b.icon} size={18} color={colors.ink} />
         </View>
         <View style={{ flex: 1 }}>
@@ -864,75 +470,21 @@ function MenuRow({
 const styles = themed((colors) =>
   StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.backdrop },
-  sheet: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    top: 0,
-    overflow: 'hidden',
-    paddingHorizontal: 20,
-  },
-
-  dock: { position: 'absolute', left: 0, top: 0, height: DOCK_H },
-  shadowWrap: { position: 'absolute', top: 0, left: 0, height: DOCK_H, alignItems: 'center' },
-  dockShadow: {
-    width: PILL_W,
-    height: DOCK_H,
-    borderRadius: DOCK_H / 2,
-    backgroundColor: colors.backdrop,
+  section: { flex: 1, backgroundColor: colors.ground },
+  dock: {
+    position: 'absolute', alignSelf: 'center', height: DOCK_H, paddingHorizontal: DOCK_PADDING, gap: DOCK_GAP,
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
+    borderRadius: DOCK_H / 2, backgroundColor: colors.backdrop,
     boxShadow: '0px 12px 24px -8px rgba(42, 29, 20, 0.45)',
   },
-  middle: { position: 'absolute', left: 0, top: 0, height: DOCK_H, backgroundColor: colors.backdrop },
-  cap: {
-    position: 'absolute',
-    left: 0,
-    top: 0,
-    width: DOCK_H,
-    height: DOCK_H,
-    borderRadius: DOCK_H / 2,
-    backgroundColor: colors.backdrop,
-  },
-  labels: {
-    position: 'absolute',
-    left: 0,
-    top: 0,
-    height: DOCK_H,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  dockLabel: {
-    position: 'absolute',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 2,
-  },
-  dockText: { fontFamily: fonts.displaySoft, fontSize: 17.5, color: colors.cream },
-  handle: {
-    position: 'absolute',
-    width: 64,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: 'rgba(255,255,255,0.85)',
-  },
-  dockAvatar: {
-    position: 'absolute',
-    left: 0,
-    top: (DOCK_H - 40) / 2,
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: 'rgba(255,255,255,0.14)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    overflow: 'hidden',
-  },
-  avatarFill: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
-  avatarGear: { position: 'absolute', top: 0, left: 0 },
-  plusSlot: { position: 'absolute', left: 0, top: (DOCK_H - 40) / 2 },
+  rail: { flexDirection: 'row', height: 52 },
+  stop: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 2, borderRadius: 15 },
+  thumb: { position: 'absolute', top: 0, bottom: 0, left: 0, borderRadius: 15, backgroundColor: colors.honey },
+  stopText: { fontFamily: fonts.semibold, fontSize: 12, color: colors.cream },
   dockPlus: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: ADD_SIZE,
+    height: ADD_SIZE,
+    borderRadius: ADD_SIZE / 2,
     backgroundColor: colors.honey,
     alignItems: 'center',
     justifyContent: 'center',
@@ -967,7 +519,7 @@ const styles = themed((colors) =>
     paddingBottom: 6,
   },
   menuTitle: { fontFamily: fonts.semibold, fontSize: 12.5, color: 'rgba(255,244,223,0.55)' },
-  menuTip: { fontFamily: fonts.medium, fontSize: 11.5, color: 'rgba(255,244,223,0.38)' },
+  menuTip: { fontFamily: fonts.medium, fontSize: 12, color: 'rgba(255,244,223,0.7)' },
   menuItem: {
     position: 'absolute',
     left: 0,
@@ -981,6 +533,8 @@ const styles = themed((colors) =>
     borderRadius: 22,
     borderCurve: 'continuous',
   },
+  addItem: { minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 10, borderRadius: 22, borderCurve: 'continuous' },
+  addItemPressed: { backgroundColor: 'rgba(255,244,223,0.09)' },
   menuIcon: { width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center' },
   menuItemTitle: { fontFamily: fonts.displaySoft, fontSize: 17, color: colors.cream },
   menuItemSub: { fontFamily: fonts.medium, fontSize: 12.5, color: 'rgba(255,244,223,0.6)', marginTop: 1 },
